@@ -2,80 +2,113 @@
 
 An open-source, zero-dependency **Rust** daemon, desktop **AppImage**, and **Modder SDK** for controlling **PlayStation VR2 Sense** adaptive triggers (`054C:0E45` Left, `054C:0E46` Right) directly over Bluetooth HID (`0x31` + CRC-32) on Linux.
 
-Designed to coexist safely with **Monado / Envision** — only adaptive trigger actuator bits are modified; IR tracking LEDs and haptics are untouched.
-
-## Features
-
-- **Hardware-Verified PSVR2 Sense Bluetooth `0x31` Protocol** — 78-byte output report (`offset 7`, `valid_flag0 = 0x04`, IEEE CRC-32 seeded with `0xA2`), 64-byte Feature Report `0x05` handshake, and live MCU trigger-mode confirmation (`input[42]`) + battery level (`input[33]`).
-- **All 11 Trigger Modes** — `Off (0x05)`, `Feedback (0x21)`, `SlopeFeedback`, `MultiplePositionFeedback`, `Weapon (0x25)`, `Vibration (0x26)`, `MultiplePositionVibration`, `Bow (0x22)`, `Galloping (0x23)`, `Machine (0x27)`, and `Raw (11 bytes)`.
-- **Desktop AppImage (`1.6 MB`)** — Native GTK3 + WebKit2GTK control panel that automatically runs the background API daemon.
-- **Modder-Friendly Local APIs** — Works from both native Linux games and **Windows VR games running via Proton / Wine**:
-  - **Realtime UDP JSON** (`127.0.0.1:8766`) — `<0.1 ms` fire-and-forget for 90/120 Hz VR game loops.
-  - **REST API** (`http://127.0.0.1:8765/api/v1/...`) & **WebSocket** (`ws://127.0.0.1:8765/ws`).
-  - **C ABI Shared Library** (`libpsvr2_triggers.so` + `include/psvr2_triggers.h`).
-- **Drop-In Single-File SDKs** — Zero-dependency clients for **C#** (Unity / BepInEx / MelonLoader), **C++17** (Unreal / OpenXR / Windows+Linux), and **Python 3**.
+```text
+[ VR Game or Mod (Native Linux or Windows via Proton) ]
+                         │
+            UDP JSON (127.0.0.1:8766, <0.1 ms)
+                         ▼
+        [ PSVR2-Triggers AppImage / Daemon ]
+                         │
+      Bluetooth HID 0x31 @ offset 7 (flag 0x04) + CRC-32
+                         ▼
+      [ PSVR2 Sense Left & Right Adaptive Triggers ]
+```
 
 ---
 
-## Quick Start (Linux / Arch / CachyOS)
+## VR Runtime Compatibility
 
-### 1. Install the `udev` rule (once)
-Allows non-root access to the Bluetooth `/dev/hidraw*` devices of your PSVR2 Sense controllers:
+Because this daemon talks directly to Linux `/dev/hidraw*` without exclusive locks and **never modifies IR tracking LED or haptic flags (`valid_flag1 = 0x00`)**, it is runtime-agnostic:
+
+- **Monado / Envision / OpenComposite / xrizer** — Supported (IR constellation tracking stays untouched).
+- **SteamVR on Linux (incl. Windows VR games running via Proton / Wine)** — Supported as long as your PSVR2 Sense controllers are paired over Linux Bluetooth. Mods running inside Proton/Wine can reach `127.0.0.1:8766` (UDP) and `127.0.0.1:8765` (HTTP/WS) directly with zero extra setup. *(Note: if a separate driver actively overwrites the trigger motor flag `0x04` every frame, it may reset active trigger effects.)*
+
+---
+
+## For Players: How to Use with a Game Mod (3 Steps)
+
+If a VR game or mod supports this API, you only need to do the following:
+
+### Step 1: Install the `udev` rule *(one-time setup)*
+Download `99-psvr2-sense.rules` from **Releases** (or copy it from `packaging/`) so Linux allows non-root access to your Bluetooth controllers:
 
 ```bash
-sudo cp packaging/99-psvr2-sense.rules /etc/udev/rules.d/
+sudo cp 99-psvr2-sense.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
-Reconnect your PSVR2 Sense controllers via Bluetooth after installing the rule.
+Disconnect and reconnect your PSVR2 Sense controllers over Bluetooth once after installing the rule.
 
-### 2. Run the AppImage
-Download `PSVR2-Triggers-x86_64.AppImage` from **Releases** (or build it yourself with `./packaging/build-appimage.sh`):
+### Step 2: Run the AppImage before starting your game
+Download `PSVR2-Triggers-x86_64.AppImage` from **Releases**, mark it executable, and launch it:
 
 ```bash
 chmod +x PSVR2-Triggers-x86_64.AppImage
 ./PSVR2-Triggers-x86_64.AppImage
 ```
+- **Double-click / GUI mode:** opens the control panel and runs the API automatically in the background (you can minimize it while playing).
+- **Headless daemon mode (no GUI required):** `./PSVR2-Triggers-x86_64.AppImage --daemon`
+- **CLI mode:** `./PSVR2-Triggers-x86_64.AppImage --ctl status`
 
-Other modes:
-```bash
-./PSVR2-Triggers-x86_64.AppImage --daemon       # Headless API daemon only
-./PSVR2-Triggers-x86_64.AppImage --ctl status   # Built-in CLI client
-```
+### Step 3: Install the game mod and play
+Drop the mod into your game as usual (e.g. `BepInEx/plugins` or `Mods`) and launch the game. No ports or config files need to be changed — the mod automatically talks to the running AppImage.
 
 ---
 
-## Using the API in Games & Mods
+## For Modders: Integrate in 1 Minute
 
-See **[docs/MODDER_GUIDE.md](docs/MODDER_GUIDE.md)** for full integration guides (Unity/BepInEx, Unreal/C++, Python, Proton, and full JSON schema).
+Pick the single-file, zero-dependency SDK for your language from [`sdk/`](sdk/) (see **[docs/MODDER_GUIDE.md](docs/MODDER_GUIDE.md)** for full API docs and all 11 trigger modes):
 
-### Realtime UDP (fastest, recommended for VR mods — `127.0.0.1:8766`)
-```json
-{"hand":"right","mode":"weapon","start_position":2,"end_position":6,"strength":8}
+- **C# (Unity / BepInEx / MelonLoader / Godot C# — works via Proton):** [`sdk/csharp/Psvr2TriggersClient.cs`](sdk/csharp/Psvr2TriggersClient.cs)
+- **C++17 Header-Only (Unreal / OpenXR / SKSE / F4SE — Linux & Windows/Proton):** [`sdk/cpp/psvr2_triggers_client.hpp`](sdk/cpp/psvr2_triggers_client.hpp)
+- **Python 3 (scripts & telemetry bridges):** [`sdk/python/psvr2_triggers.py`](sdk/python/psvr2_triggers.py)
+- **Native C ABI (direct in-process without daemon):** `libpsvr2_triggers.so` + [`include/psvr2_triggers.h`](include/psvr2_triggers.h)
+
+### Example (C# — Unity / BepInEx / MelonLoader)
+```csharp
+using Psvr2Triggers;
+
+var triggers = new Psvr2TriggersClient();
+
+// Equip a pistol in the right hand (trigger break/click):
+triggers.SetWeapon(Psvr2Hand.Right, start: 2, end: 5, strength: 7);
+
+// Draw a bow in the left hand:
+triggers.SetBow(Psvr2Hand.Left, start: 1, end: 7, strength: 7, snapForce: 7);
+
+// Release weapon:
+triggers.SetOff(Psvr2Hand.Right);
 ```
 
-### REST API (`http://127.0.0.1:8765`)
+### Example (Raw UDP JSON — `127.0.0.1:8766`)
+```bash
+echo '{"hand":"right","mode":"weapon","start_position":2,"end_position":6,"strength":8}' | nc -u -w1 127.0.0.1 8766
+```
+
+### Example (HTTP REST API — `http://127.0.0.1:8765`)
 ```bash
 # Set firearm break/click on Right Sense
 curl -X POST http://127.0.0.1:8765/api/v1/triggers/right \
   -H 'Content-Type: application/json' \
   -d '{"mode":"weapon","start_position":2,"end_position":6,"strength":8}'
 
-# Apply built-in preset
+# Apply built-in preset (pistol, shotgun, rifle_auto, bow, chainsaw, heavy_resistance, soft_wall, off)
 curl -X POST http://127.0.0.1:8765/api/v1/presets/bow -d '{"hand":"left"}'
 
 # Reset both triggers to neutral
 curl -X POST http://127.0.0.1:8765/api/v1/reset
 
-# Live hardware status & MCU confirmation
+# Live hardware status, battery & MCU trigger-mode confirmation
 curl http://127.0.0.1:8765/api/v1/status
 ```
 
-### C# (Unity / BepInEx / MelonLoader — works through Proton!)
-Copy `sdk/csharp/Psvr2TriggersClient.cs` into your mod:
-```csharp
-using var triggers = new Psvr2Triggers.Psvr2TriggersClient();
-triggers.SetWeapon(Psvr2Triggers.Psvr2Hand.Right, start: 2, end: 6, strength: 8);
-```
+---
+
+## Features & Protocol Highlights
+
+- **Hardware-Verified PSVR2 Sense Bluetooth `0x31` Layout** — 78-byte output report (`offset 7`, `valid_flag0 = 0x04`, IEEE CRC-32 seeded with `0xA2`), 64-byte Feature Report `0x05` wake-up, and live MCU mode confirmation (`input[42]`) + battery level (`input[33]`).
+- **All 11 Trigger Modes** — `off`, `feedback`, `slope_feedback`, `multi_feedback`, `weapon`, `vibration`, `multi_vibration`, `bow`, `galloping`, `machine`, and `raw`.
+- **Auto-Discovery** — Writes `/tmp/psvr2-triggers-api.json` on startup and serves `GET /api/v1/schema`.
+- **Localhost-Only & Hardened** — Binds strictly to `127.0.0.1` with restricted CORS and zero external Rust crate dependencies.
 
 ---
 
