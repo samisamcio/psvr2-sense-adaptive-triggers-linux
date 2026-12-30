@@ -1,0 +1,8 @@
+[package]
+name = "psvr2-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PSVR2 Sense adaptive trigger HID protocol, effect encoder, CRC-32, and Linux hidraw Bluetooth transport"
+
+[dependencies]

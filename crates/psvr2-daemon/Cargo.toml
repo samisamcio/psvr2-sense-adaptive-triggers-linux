@@ -1,0 +1,13 @@
+[package]
+name = "psvr2-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PSVR2 Sense adaptive triggers daemon with REST/WebSocket API, DSX UDP compatibility, and Web UI test panel"
+
+[[bin]]
+name = "psvr2-triggersd"
+path = "src/main.rs"
+
+[dependencies]
+psvr2-core = { path = "../psvr2-core" }

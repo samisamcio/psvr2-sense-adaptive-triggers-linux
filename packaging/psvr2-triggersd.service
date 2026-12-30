@@ -1,0 +1,12 @@
+[Unit]
+Description=PSVR2 Sense Adaptive Triggers API Daemon
+After=bluetooth.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/psvr2-triggersd --bind 127.0.0.1:8765
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

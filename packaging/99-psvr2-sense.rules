@@ -1,0 +1,14 @@
+# PSVR2 Sense Controllers (Left 054C:0E45, Right 054C:0E46) — Bluetooth & uhid hidraw access
+# Install on Linux (Arch / CachyOS / Ubuntu / Fedora):
+#   sudo cp packaging/99-psvr2-sense.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# Bluetooth / uhid HID (uppercase & lowercase matching)
+SUBSYSTEM=="hidraw", KERNELS=="*054[Cc]:0[Ee]45*", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="hidraw", KERNELS=="*054[Cc]:0[Ee]46*", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ENV{HID_ID}=="*:0000054[Cc]:00000[Ee]45", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ENV{HID_ID}=="*:0000054[Cc]:00000[Ee]46", MODE="0660", TAG+="uaccess"
+
+# USB HID fallback
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0e45", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0e46", MODE="0660", TAG+="uaccess"

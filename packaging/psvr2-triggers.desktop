@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PSVR2 Sense Adaptive Triggers
+Comment=Open-source adaptive trigger API and control panel for PSVR2 Sense controllers on Linux
+Exec=psvr2-triggers-gui
+Icon=psvr2-triggers
+Categories=Game;
+Terminal=false
+StartupWMClass=psvr2-triggers-gui

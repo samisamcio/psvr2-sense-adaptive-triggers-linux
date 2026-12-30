@@ -1,0 +1,53 @@
+name: Build & Release AppImage
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install GTK3, WebKit2GTK and librsvg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-bin desktop-file-utils pkg-config curl
+
+      - name: Run Rust tests
+        run: cargo test
+
+      - name: Verify C++17 SDK compiles cleanly
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Isdk/cpp -x c++ - -o /tmp/sdk_test <<'EOF'
+          #include "psvr2_triggers_client.hpp"
+          int main() { psvr2::TriggersClient c; c.reset(); return 0; }
+          EOF
+
+      - name: Build PSVR2-Triggers-x86_64.AppImage
+        run: |
+          chmod +x packaging/build-appimage.sh
+          ./packaging/build-appimage.sh
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PSVR2-Triggers-x86_64.AppImage
+          path: dist/PSVR2-Triggers-x86_64.AppImage
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/PSVR2-Triggers-x86_64.AppImage
+            target/release/libpsvr2_triggers.so
+            include/psvr2_triggers.h
+            packaging/99-psvr2-sense.rules

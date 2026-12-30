@@ -1,0 +1,13 @@
+[package]
+name = "psvr2-capi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "C ABI shared library (.so) for PSVR2 Sense adaptive triggers"
+
+[lib]
+name = "psvr2_triggers"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+psvr2-core = { path = "../psvr2-core" }

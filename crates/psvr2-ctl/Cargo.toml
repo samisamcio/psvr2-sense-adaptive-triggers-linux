@@ -1,0 +1,12 @@
+[package]
+name = "psvr2-ctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI client for psvr2-triggersd"
+
+[[bin]]
+name = "psvr2-ctl"
+path = "src/main.rs"
+
+[dependencies]
