@@ -352,17 +352,19 @@
           </div>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-          <input type="text" id="editWeaponLabel" placeholder="Weapon name (e.g. Shotgun, SMG)" style="width:200px; padding:6px 8px;" />
-          <select id="editWeaponPreset" style="width:230px; padding:6px 8px;">
-            <option value="shotgun">Shotgun (Heavy break 2..8, str 8)</option>
-            <option value="smg">SMG / UZI (Vibration 35 Hz, amp 7)</option>
-            <option value="rifle">Rifle (Medium break 2..6, str 6)</option>
-            <option value="pistol">Pistol (Light crisp 2..4, str 3)</option>
-            <option value="bow">Bow (Draw 1..7 + snap 7)</option>
-            <option value="off">Off (Neutral — ignore this item)</option>
-          </select>
+          <input type="text" id="editWeaponLabel" placeholder="Weapon name (e.g. Shotgun, SMG)" style="width:190px; padding:6px 8px;" />
+          <select id="editWeaponPreset" style="width:270px; padding:6px 8px;" onchange="onPresetSelectChange('edit')"></select>
           <button id="editRecordBtn" class="btn primary small" onclick="recordWeaponInEditor()">Record Weapon in Hand (5s Timer)</button>
+          <button class="btn small" onclick="testCustomEffect('edit')">Test Feel (Right)</button>
           <span id="editCountdownPill" class="meta-pill" style="display:none; color:#fde68a; font-weight:700;"></span>
+        </div>
+        <!-- Live Custom Effect Tuning Sliders -->
+        <div id="editCustomPanel" style="background:#0d1320; border:1px solid var(--border); border-radius:8px; padding:10px 12px; display:grid; gap:8px;">
+          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+            <span class="subtitle"><strong>Trigger Mode &amp; Force Tuning:</strong></span>
+            <select id="editCustomMode" style="width:210px; padding:4px 8px;" onchange="renderCustomSliders('edit')"></select>
+          </div>
+          <div id="editCustomSliders" class="control-grid"></div>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
           <span class="subtitle">Or add manually by key:</span>
@@ -370,7 +372,7 @@
           <button class="btn small" onclick="useLiveWeaponClass()">Use Live Class</button>
           <button class="btn small" onclick="addWeaponProfileToEditor()">+ Add Manually</button>
         </div>
-        <div class="subtitle">How to record a new gun: type a name (e.g. <strong>SMG</strong>), pick a preset, click <strong>Record Weapon in Hand (5s Timer)</strong>, and hold the gun in VR before the high beep — it captures the exact UE4 weapon class, adds it to JSON, and <strong>hot-reloads immediately</strong>!</div>
+        <div class="subtitle">How to record a new gun: type a name (e.g. <strong>SMG</strong>), pick any preset (and fine-tune its strength/mode below if you want — click <strong>Test Feel</strong> to try it on your controller!), click <strong>Record Weapon in Hand (5s Timer)</strong>, and hold the gun in VR before the high beep!</div>
       </div>
 
       <textarea id="editPluginJson" rows="16" style="font-family:var(--mono); font-size:12px;"></textarea>
@@ -443,15 +445,18 @@
           <span id="wizCountdownPill" class="meta-pill" style="display:none; color:#fde68a; font-weight:700;"></span>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-          <span class="subtitle">Optional — add more weapons (Shotgun, SMG, Bow):</span>
+          <span class="subtitle">Optional — add more weapons:</span>
           <input type="text" id="wizExtraLabel" value="Shotgun" style="width:140px; padding:5px 8px;" />
-          <select id="wizExtraPreset" style="width:170px; padding:5px 8px;">
-            <option value="shotgun">Preset: Shotgun (Heavy 8)</option>
-            <option value="smg">Preset: UZI / SMG (35 Hz)</option>
-            <option value="pistol">Preset: Pistol (Crisp 3)</option>
-            <option value="bow">Preset: Bow (Draw + Snap)</option>
-          </select>
-          <button class="btn small" onclick="wizTakeSnapshot('extra')">+ Record Weapon Variant</button>
+          <select id="wizExtraPreset" style="width:270px; padding:5px 8px;" onchange="onPresetSelectChange('wiz')"></select>
+          <button class="btn small" onclick="testCustomEffect('wiz')">Test Feel (Right)</button>
+          <button class="btn primary small" onclick="wizTakeSnapshot('extra')">+ Record Weapon Variant</button>
+        </div>
+        <div id="wizCustomPanel" style="background:#0d1320; border:1px solid var(--border); border-radius:8px; padding:8px 10px; display:grid; gap:8px;">
+          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+            <span class="subtitle"><strong>Variant Trigger Tuning:</strong></span>
+            <select id="wizCustomMode" style="width:210px; padding:4px 8px;" onchange="renderCustomSliders('wiz')"></select>
+          </div>
+          <div id="wizCustomSliders" class="control-grid"></div>
         </div>
       </div>
 
@@ -1286,21 +1291,125 @@ function useLiveWeaponClass() {
   }
 }
 
+// ---------------- Rich Weapon Presets + Live Custom Trigger Builder ----------------
+const WEAPON_PRESET_LIST = [
+  { id: 'pistol_light',     name: 'Pistol — Light Crisp Click (2..4, str 3)',      effect: { mode: 'weapon', start_position: 2, end_position: 4, strength: 3 } },
+  { id: 'pistol_heavy',     name: 'Heavy Pistol / Revolver (2..6, str 6)',         effect: { mode: 'weapon', start_position: 2, end_position: 6, strength: 6 } },
+  { id: 'shotgun',          name: 'Shotgun — Heavy Break (2..8, str 8)',           effect: { mode: 'weapon', start_position: 2, end_position: 8, strength: 8 } },
+  { id: 'rifle_semi',       name: 'Rifle / Sniper — Firm Break (3..7, str 7)',     effect: { mode: 'weapon', start_position: 3, end_position: 7, strength: 7 } },
+  { id: 'smg',              name: 'SMG / UZI — Fast Auto (35 Hz, amp 7)',          effect: { mode: 'vibration', position: 2, amplitude: 7, frequency: 35 } },
+  { id: 'rifle_auto',       name: 'Assault Rifle Full-Auto (25 Hz, amp 6)',        effect: { mode: 'vibration', position: 2, amplitude: 6, frequency: 25 } },
+  { id: 'minigun',          name: 'Minigun / LMG — Heavy Rumble (45 Hz, amp 8)',   effect: { mode: 'vibration', position: 1, amplitude: 8, frequency: 45 } },
+  { id: 'bow',              name: 'Bow / Crossbow — Draw + Snap (1..7, str 7)',    effect: { mode: 'bow', start_position: 1, end_position: 7, strength: 7, snap_force: 7 } },
+  { id: 'chainsaw',         name: 'Chainsaw / Power Tool — Machine (40 Hz)',       effect: { mode: 'machine', start_position: 1, end_position: 9, amplitude_a: 5, amplitude_b: 7, frequency: 40, period: 5 } },
+  { id: 'galloping',        name: 'Burst / Galloping Dual-Pulse (18 Hz)',          effect: { mode: 'galloping', start_position: 1, end_position: 8, first_foot: 2, second_foot: 5, frequency: 18 } },
+  { id: 'heavy_resistance', name: 'Progressive Resistance — Slope (1..8)',         effect: { mode: 'slope_feedback', start_position: 1, end_position: 8, start_strength: 1, end_strength: 8 } },
+  { id: 'soft_wall',        name: 'Soft Wall — Feedback (pos 4, str 4)',           effect: { mode: 'feedback', position: 4, strength: 4 } },
+  { id: 'off',              name: 'Off — Neutral (Ignore Item)',                   effect: { mode: 'off' } },
+];
+
+const CUSTOM_MODE_DEFS = {
+  weapon:         { title: 'Weapon (Semi-Auto Break)',      fields: [['start_position','Start Zone',2,7,2], ['end_position','End Zone',3,8,6], ['strength','Break Force',1,8,6]] },
+  vibration:      { title: 'Vibration (Full-Auto Rumble)',  fields: [['position','Start Zone',0,9,2], ['amplitude','Amplitude',1,8,7], ['frequency','Frequency (Hz)',1,255,35]] },
+  bow:            { title: 'Bow (Draw + Snap)',             fields: [['start_position','Start Zone',0,7,1], ['end_position','End Zone',1,8,7], ['strength','Draw Force',1,8,7], ['snap_force','Snap Force',1,8,7]] },
+  feedback:       { title: 'Feedback (Constant Wall)',      fields: [['position','Start Zone',0,9,4], ['strength','Strength',1,8,5]] },
+  slope_feedback: { title: 'Slope Feedback (Progressive)',  fields: [['start_position','Start Zone',0,8,1], ['end_position','End Zone',1,9,8], ['start_strength','Start Force',1,8,1], ['end_strength','End Force',1,8,8]] },
+  galloping:      { title: 'Galloping (Dual-Pulse)',        fields: [['start_position','Start Zone',0,8,1], ['end_position','End Zone',1,9,8], ['first_foot','First Foot',0,6,2], ['second_foot','Second Foot',1,7,5], ['frequency','Frequency (Hz)',1,255,18]] },
+  machine:        { title: 'Machine (Heavy Oscillation)',   fields: [['start_position','Start Zone',1,8,1], ['end_position','End Zone',2,9,9], ['amplitude_a','Amp A',0,7,5], ['amplitude_b','Amp B',0,7,7], ['frequency','Frequency (Hz)',1,255,40], ['period','Period',0,255,5]] },
+  off:            { title: 'Off (Neutral)',                 fields: [] },
+};
+
+const customEffectState = {
+  edit: { mode: 'weapon', start_position: 2, end_position: 8, strength: 8 },
+  wiz:  { mode: 'weapon', start_position: 2, end_position: 8, strength: 8 },
+};
+
+function initWeaponPresetControls() {
+  for (const ctx of ['edit', 'wiz']) {
+    const sel = document.getElementById(ctx === 'edit' ? 'editWeaponPreset' : 'wizExtraPreset');
+    const modeSel = document.getElementById(ctx + 'CustomMode');
+    if (!sel || !modeSel) continue;
+    sel.innerHTML = WEAPON_PRESET_LIST.map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('') +
+      `<option value="custom">Custom (use sliders below)</option>`;
+    sel.value = 'shotgun';
+    modeSel.innerHTML = Object.entries(CUSTOM_MODE_DEFS)
+      .map(([k, v]) => `<option value="${k}">${escapeHtml(v.title)}</option>`).join('');
+    onPresetSelectChange(ctx);
+  }
+}
+
+function onPresetSelectChange(ctx) {
+  const sel = document.getElementById(ctx === 'edit' ? 'editWeaponPreset' : 'wizExtraPreset');
+  const found = WEAPON_PRESET_LIST.find(p => p.id === sel.value);
+  if (found) {
+    customEffectState[ctx] = { ...found.effect };
+    document.getElementById(ctx + 'CustomMode').value = found.effect.mode;
+    renderCustomSliders(ctx);
+  }
+}
+
+function renderCustomSliders(ctx) {
+  const modeSel = document.getElementById(ctx + 'CustomMode');
+  const mode = modeSel.value;
+  const def = CUSTOM_MODE_DEFS[mode] || CUSTOM_MODE_DEFS.off;
+  const cur = customEffectState[ctx] || {};
+  const next = { mode };
+  for (const [key, , min, max, dflt] of def.fields) {
+    const v = typeof cur[key] === 'number' ? Math.max(min, Math.min(max, cur[key])) : dflt;
+    next[key] = v;
+  }
+  customEffectState[ctx] = next;
+
+  const wrap = document.getElementById(ctx + 'CustomSliders');
+  if (def.fields.length === 0) {
+    wrap.innerHTML = `<div class="subtitle">Trigger completely neutral (Off).</div>`;
+    return;
+  }
+  wrap.innerHTML = def.fields.map(([key, lbl, min, max]) => `
+    <div class="field" style="grid-template-columns: 140px 1fr 44px;">
+      <label>${escapeHtml(lbl)}</label>
+      <input type="range" min="${min}" max="${max}" value="${next[key]}"
+        oninput="onCustomSliderInput('${ctx}', '${key}', Number(this.value), this.nextElementSibling)" />
+      <output>${next[key]}</output>
+    </div>
+  `).join('');
+}
+
+function onCustomSliderInput(ctx, key, val, outEl) {
+  if (outEl) outEl.textContent = val;
+  customEffectState[ctx][key] = val;
+  const sel = document.getElementById(ctx === 'edit' ? 'editWeaponPreset' : 'wizExtraPreset');
+  if (sel) sel.value = 'custom';
+}
+
+function buildCustomWeaponProfileObj(ctx, label) {
+  return { label, ...customEffectState[ctx] };
+}
+
+async function testCustomEffect(ctx) {
+  const eff = { ...customEffectState[ctx] };
+  await fetch('/api/v1/triggers/right', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(eff)
+  }).catch(() => {});
+}
+
 function addWeaponProfileToEditor() {
   const ta = document.getElementById('editPluginJson');
   const key = document.getElementById('editWeaponKey').value.trim().toLowerCase();
   const label = document.getElementById('editWeaponLabel').value.trim() || key;
-  const preset = document.getElementById('editWeaponPreset').value;
   if (!key) {
     alert('Enter a match key (e.g. shotgun, smg, ak, or click Use Live Class).');
     return;
   }
-  insertWeaponProfileIntoTextarea(ta, key, label, preset);
+  const profObj = buildCustomWeaponProfileObj('edit', label);
+  insertWeaponProfileIntoTextarea(ta, key, profObj);
   document.getElementById('editWeaponKey').value = '';
   document.getElementById('editWeaponLabel').value = '';
 }
 
-function insertWeaponProfileIntoTextarea(ta, key, label, preset) {
+function insertWeaponProfileIntoTextarea(ta, key, profileObj) {
   let obj;
   try {
     obj = JSON.parse(ta.value);
@@ -1309,16 +1418,7 @@ function insertWeaponProfileIntoTextarea(ta, key, label, preset) {
     return false;
   }
   if (!obj.profiles || typeof obj.profiles !== 'object') obj.profiles = {};
-
-  const presets = {
-    shotgun: { label, mode: 'weapon', start_position: 2, end_position: 8, strength: 8 },
-    smg:     { label, mode: 'vibration', position: 2, amplitude: 7, frequency: 35 },
-    rifle:   { label, mode: 'weapon', start_position: 2, end_position: 6, strength: 6 },
-    pistol:  { label, mode: 'weapon', start_position: 2, end_position: 4, strength: 3 },
-    bow:     { label, mode: 'bow', start_position: 1, end_position: 7, strength: 7, snap_force: 7 },
-    off:     { label, mode: 'off' },
-  };
-  obj.profiles[key] = presets[preset] || presets.pistol;
+  obj.profiles[key] = profileObj;
   ta.value = JSON.stringify(obj, null, 2) + '\n';
   return true;
 }
@@ -1326,8 +1426,8 @@ function insertWeaponProfileIntoTextarea(ta, key, label, preset) {
 async function recordWeaponInEditor() {
   if (!editingPluginId) return;
   const labelInput = document.getElementById('editWeaponLabel');
-  const preset = document.getElementById('editWeaponPreset').value;
-  const label = labelInput.value.trim() || preset.toUpperCase();
+  const presetId = document.getElementById('editWeaponPreset').value;
+  const label = labelInput.value.trim() || (presetId === 'custom' ? (customEffectState.edit.mode || 'Weapon') : presetId.toUpperCase());
   const useDelay = document.getElementById('editDelay5s').checked;
   const btn = document.getElementById('editRecordBtn');
   const cdPill = document.getElementById('editCountdownPill');
@@ -1363,11 +1463,12 @@ async function recordWeaponInEditor() {
 
     playBeep(980, 180);
     const ta = document.getElementById('editPluginJson');
-    if (insertWeaponProfileIntoTextarea(ta, data.match_key, label, preset)) {
+    const profObj = buildCustomWeaponProfileObj('edit', label);
+    if (insertWeaponProfileIntoTextarea(ta, data.match_key, profObj)) {
       await saveEditedPlugin();
       msg.style.display = 'block';
       msg.className = 'info-box';
-      msg.innerHTML = `<strong>Recorded &amp; hot-reloaded!</strong> Detected <span class="code-inline">${escapeHtml(data.class_name)}</span> (key: <span class="code-inline">${escapeHtml(data.match_key)}</span>, ${escapeHtml(data.hand)} hand) → <strong>${escapeHtml(label)} (${escapeHtml(preset)})</strong>. Test the trigger in VR right now!`;
+      msg.innerHTML = `<strong>Recorded &amp; hot-reloaded!</strong> Detected <span class="code-inline">${escapeHtml(data.class_name)}</span> (key: <span class="code-inline">${escapeHtml(data.match_key)}</span>, ${escapeHtml(data.hand)} hand) → <strong>${escapeHtml(label)} (${escapeHtml(profObj.mode)})</strong>. Test the trigger in VR right now!`;
       labelInput.value = '';
     }
   } catch (e) {
@@ -1468,6 +1569,7 @@ async function onOpenxrModeChange() {
 
 refreshGamesStatus();
 discoverUe4Games();
+initWeaponPresetControls();
 setInterval(() => {
   const hasActive = (gamesState.plugins || []).some(p => p.enabled || p.install_busy);
   if (currentTab === 'games' || hasActive) {
@@ -1602,8 +1704,8 @@ async function wizTakeSnapshot(step) {
     cdPill.textContent = 'Capturing snapshot now!';
   }
 
-  const label = step === 'extra' ? document.getElementById('wizExtraLabel').value.trim() : 'Pistol';
-  const preset = step === 'extra' ? document.getElementById('wizExtraPreset').value : 'pistol';
+  const label = step === 'extra' ? (document.getElementById('wizExtraLabel').value.trim() || 'Weapon') : 'Pistol';
+  const preset = step === 'extra' ? JSON.stringify(buildCustomWeaponProfileObj('wiz', label)) : 'pistol_light';
 
   try {
     const res = await fetch('/api/v1/games/wizard/snapshot', {

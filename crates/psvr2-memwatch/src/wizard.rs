@@ -592,17 +592,47 @@ pub fn analyze_snapshots(
 }
 
 fn preset_to_json_fields(preset: &str, label: &str) -> String {
+    let trimmed = preset.trim();
+    // Allow raw custom JSON object directly from the UI customizer!
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        return trimmed.to_string();
+    }
     let lbl = escape_json_str(label);
-    match preset.to_ascii_lowercase().as_str() {
+    match trimmed.to_ascii_lowercase().as_str() {
+        "pistol_heavy" | "revolver" | "deagle" => format!(
+            r#"{{ "label": {lbl}, "mode": "weapon", "start_position": 2, "end_position": 6, "strength": 6 }}"#
+        ),
         "shotgun" => format!(
             r#"{{ "label": {lbl}, "mode": "weapon", "start_position": 2, "end_position": 8, "strength": 8 }}"#
         ),
-        "smg" | "uzi" | "rifle_auto" => format!(
+        "rifle_semi" | "sniper" | "rifle" => format!(
+            r#"{{ "label": {lbl}, "mode": "weapon", "start_position": 3, "end_position": 7, "strength": 7 }}"#
+        ),
+        "smg" | "uzi" => format!(
             r#"{{ "label": {lbl}, "mode": "vibration", "position": 2, "amplitude": 7, "frequency": 35 }}"#
         ),
-        "bow" => format!(
+        "rifle_auto" | "assault" => format!(
+            r#"{{ "label": {lbl}, "mode": "vibration", "position": 2, "amplitude": 6, "frequency": 25 }}"#
+        ),
+        "minigun" | "lmg" => format!(
+            r#"{{ "label": {lbl}, "mode": "vibration", "position": 1, "amplitude": 8, "frequency": 45 }}"#
+        ),
+        "bow" | "crossbow" => format!(
             r#"{{ "label": {lbl}, "mode": "bow", "start_position": 1, "end_position": 7, "strength": 7, "snap_force": 7 }}"#
         ),
+        "chainsaw" | "machine" => format!(
+            r#"{{ "label": {lbl}, "mode": "machine", "start_position": 1, "end_position": 9, "amplitude_a": 5, "amplitude_b": 7, "frequency": 40, "period": 5 }}"#
+        ),
+        "galloping" | "burst" => format!(
+            r#"{{ "label": {lbl}, "mode": "galloping", "start_position": 1, "end_position": 8, "first_foot": 2, "second_foot": 5, "frequency": 18 }}"#
+        ),
+        "heavy_resistance" | "slope" => format!(
+            r#"{{ "label": {lbl}, "mode": "slope_feedback", "start_position": 1, "end_position": 8, "start_strength": 1, "end_strength": 8 }}"#
+        ),
+        "soft_wall" | "feedback" => format!(
+            r#"{{ "label": {lbl}, "mode": "feedback", "position": 4, "strength": 4 }}"#
+        ),
+        "off" => format!(r#"{{ "label": {lbl}, "mode": "off" }}"#),
         "heavy" => format!(
             r#"{{ "label": {lbl}, "mode": "weapon", "start_position": 3, "end_position": 8, "strength": 8 }}"#
         ),
