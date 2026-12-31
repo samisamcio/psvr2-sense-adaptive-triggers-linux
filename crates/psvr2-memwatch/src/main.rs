@@ -47,15 +47,16 @@ fn main() {
         }
         "inspect-unity" => {
             if args.len() < 3 {
-                eprintln!("Usage: psvr2-memwatch inspect-unity <Process.exe> [--statics] [--class <Name>]");
+                eprintln!("Usage: psvr2-memwatch inspect-unity <Process.exe> [--statics] [--guns] [--class <Name>]");
                 std::process::exit(2);
             }
             let dump_statics = args.iter().any(|a| a == "--statics");
+            let dump_guns = args.iter().any(|a| a == "--guns");
             let class_filter = args
                 .windows(2)
                 .find(|w| w[0] == "--class")
                 .map(|w| w[1].clone());
-            run_inspect_unity(&args[2], dump_statics, class_filter.as_deref());
+            run_inspect_unity(&args[2], dump_statics, dump_guns, class_filter.as_deref());
         }
         "scan-exe" => {
             if args.len() < 3 {
@@ -133,8 +134,59 @@ fn run_scan_exe(path: &str) {
     }
 }
 
-fn run_inspect_unity(exe_name: &str, dump_statics: bool, class_filter: Option<&str>) {
+fn run_inspect_unity(exe_name: &str, dump_statics: bool, dump_guns: bool, class_filter: Option<&str>) {
     eprintln!("[memwatch] Attaching read-only to Unity process {exe_name}...");
+    if dump_guns {
+        let mut ur = match UnityReader::attach(exe_name) {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("[memwatch] Unity attach failed: {e}");
+                std::process::exit(1);
+            }
+        };
+        if let Ok(Some(rm_ci)) = ur.find_class("Assembly-CSharp.dll", "RigManager") {
+            if let Ok(Some(cache)) = ur.read_static_ptr(&rm_ci, "_cache") {
+                if let Ok(rms) = ur.read_collection_objects(cache, 4) {
+                    for rm in rms {
+                        let l_hand = ur.follow_chain(rm, &["physicsRig".into(), "leftHand".into()]).ok().flatten();
+                        let r_hand = ur.follow_chain(rm, &["physicsRig".into(), "rightHand".into()]).ok().flatten();
+                        for (tag, h_opt) in [("LEFT", l_hand), ("RIGHT", r_hand)] {
+                            if let Some(h) = h_opt {
+                                let att = ur.read_field_ptr(h, "<attachedInteractable>k__BackingField").ok().flatten();
+                                let cur = ur.read_field_ptr(h, "m_CurrentAttachedObject").ok().flatten();
+                                let att_cls = att.and_then(|p| ur.object_class_name(p).ok()).unwrap_or_default();
+                                println!("  {tag} Hand=0x{h:x} attachedInteractable={:?} ({att_cls}) m_CurrentAttachedObject={:?}", att.map(|p| format!("0x{p:x}")), cur.map(|p| format!("0x{p:x}")));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(Some(g_ci)) = ur.find_class("Assembly-CSharp.dll", "Gun") {
+            if let Ok(Some(cache)) = ur.read_static_ptr(&g_ci, "_cache") {
+                if let Ok(guns) = ur.read_collection_objects(cache, 64) {
+                    println!("Active Guns in Gun._cache ({}):", guns.len());
+                    for (i, g) in guns.into_iter().enumerate() {
+                        let tg = ur.read_field_ptr(g, "triggerGrip").ok().flatten();
+                        let tg_cls = tg.and_then(|p| ur.object_class_name(p).ok()).unwrap_or_default();
+                        let auto = ur.read_field_bool(g, "isAutomatic").ok().flatten();
+                        let manual = ur.read_field_bool(g, "isManual").ok().flatten();
+                        let rpm = ur.find_field(ur.object_class(g).unwrap_or(0), "roundsPerMinute", false).ok().flatten()
+                            .and_then(|f| ur.mem.read_f32(g + f.offset as u64).ok());
+                        let kick = ur.find_field(ur.object_class(g).unwrap_or(0), "kickForce", false).ok().flatten()
+                            .and_then(|f| ur.mem.read_f32(g + f.offset as u64).ok());
+                        let ch = ur.read_field_ptr(g, "chamberedCartridge").ok().flatten();
+                        let mag = ur.read_field_ptr(g, "magazineSocket").ok().flatten();
+                        let host = ur.read_field_ptr(g, "host").ok().flatten();
+                        let h_att = tg.and_then(|p| ur.read_field_ptr(p, "host").ok().flatten());
+                        println!("  Gun[{i}]=0x{g:x} triggerGrip={:?} ({tg_cls}) auto={auto:?} manual={manual:?} rpm={rpm:?} kick={kick:?} chambered={} magSock={} host={:?} tg.host={:?}",
+                            tg.map(|p| format!("0x{p:x}")), ch.is_some(), mag.is_some(), host.map(|p| format!("0x{p:x}")), h_att.map(|p| format!("0x{p:x}")));
+                    }
+                }
+            }
+        }
+        return;
+    }
     if let Some(cf) = class_filter {
         let mut ur = match UnityReader::attach(exe_name) {
             Ok(u) => u,

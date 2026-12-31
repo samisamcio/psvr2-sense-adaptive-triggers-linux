@@ -673,6 +673,13 @@ impl UnityReader {
         Ok(Some(self.mem.read_u8(obj + (f.offset as u64))?))
     }
 
+    pub fn read_field_f32(&mut self, obj: u64, field_name: &str) -> io::Result<Option<f32>> {
+        let cls = self.object_class(obj)?;
+        if cls < 0x10000 { return Ok(None); }
+        let Some(f) = self.find_field(cls, field_name, false)? else { return Ok(None); };
+        Ok(Some(self.mem.read_f32(obj + (f.offset as u64))?))
+    }
+
     /// Reads elements of a C# `System.Collections.Generic.List<T>` (`_items` at `+0x10`, `_size` at `+0x18`).
     pub fn read_list_objects(&self, list_ptr: u64, limit: usize) -> io::Result<Vec<u64>> {
         if list_ptr < 0x10000 {

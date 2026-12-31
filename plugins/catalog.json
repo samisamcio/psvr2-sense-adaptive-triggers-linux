@@ -4,6 +4,7 @@
   "branch": "main",
   "plugins": [
     "stride_vr.json",
+    "boneworks.json",
     "superhot_vr.json"
   ]
 }

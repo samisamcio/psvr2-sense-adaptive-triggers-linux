@@ -91,7 +91,7 @@ pub fn take_unity_snapshot(process_name: &str, label: &str) -> io::Result<UnityS
         "sfx", "audio", "vfx", "decal", "mesh", "light", "popup", "panel", "zone",
         "tmp_", "tmpro", "steamvr", "enemy", "brain", "spawn", "pool", "save",
         "destructable", "projectile", "impact", "proxy", "reciever", "receiver",
-        "triggerref", "ui", "data_manager",
+        "triggerref", "ui", "data_manager", "forcepull", "weaponslot",
     ];
     let field_kw = [
         "hand", "left", "right", "weapon", "gun", "pistol", "shotgun", "rifle", "uzi", "smg",
@@ -327,8 +327,11 @@ fn drill_unity_object(
                     {
                         continue;
                     }
-                    // Drill deeper into weapon/hand/pickup/item objects
-                    if depth < 3 && field_kw.iter().any(|k| fl.contains(k)) {
+                    // Drill deeper into weapon/hand/pickup/item objects (never repeat a field in the chain)
+                    if depth < 3
+                        && field_kw.iter().any(|k| fl.contains(k))
+                        && !chain.iter().any(|prev| prev.eq_ignore_ascii_case(&f.name))
+                    {
                         let mut next_chain = chain.to_vec();
                         next_chain.push(f.name.clone());
                         drill_unity_object(

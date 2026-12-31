@@ -1,0 +1,61 @@
+{
+  "id": "boneworks",
+  "name": "BONEWORKS",
+  "type": "unity_memory",
+  "version": "1.0.0",
+  "author": "samisamcio",
+  "official": true,
+  "singleplayer_only": true,
+  "engine": "Unity 2018.4 IL2CPP",
+  "description": "Zero-mod read-only Unity IL2CPP watcher for BONEWORKS. Automatically detects every firearm (Pistol, Rifle, Assault Rifle, SMG) by live Gun properties (triggerGrip, isAutomatic, roundsPerMinute, muzzleVelocity, chamberedCartridge) — ignores crates/melee/foregrips and disables triggers when unchambered!",
+  "process": "BONEWORKS.exe",
+  "unity": {
+    "assembly": "Assembly-CSharp.dll",
+    "root_class": "RigManager",
+    "root_static_field": "_cache",
+    "root_is_list": false,
+    "left_chain": ["physicsRig", "leftHand", "<attachedInteractable>k__BackingField"],
+    "right_chain": ["physicsRig", "rightHand", "<attachedInteractable>k__BackingField"],
+    "match_collection_class": "Gun",
+    "match_collection_field": "_cache",
+    "match_link_field": "triggerGrip",
+    "chambered_ptr_field": "chamberedCartridge",
+    "is_automatic_field": "isAutomatic",
+    "rpm_field": "roundsPerMinute",
+    "muzzle_velocity_field": "muzzleVelocity"
+  },
+  "profiles": {
+    "semi_light": {
+      "label": "Pistol (Semi-Auto)",
+      "mode": "weapon",
+      "start_position": 2,
+      "end_position": 4,
+      "strength": 4
+    },
+    "semi_heavy": {
+      "label": "Heavy Semi-Auto / Rifle",
+      "mode": "weapon",
+      "start_position": 2,
+      "end_position": 7,
+      "strength": 7
+    },
+    "auto": {
+      "label": "Assault Rifle (Full-Auto)",
+      "mode": "vibration",
+      "position": 2,
+      "amplitude": 6,
+      "frequency": 25
+    },
+    "auto_fast": {
+      "label": "SMG / High-RPM Auto",
+      "mode": "vibration",
+      "position": 2,
+      "amplitude": 7,
+      "frequency": 35
+    }
+  },
+  "default_profile": {
+    "label": "Other",
+    "mode": "off"
+  }
+}

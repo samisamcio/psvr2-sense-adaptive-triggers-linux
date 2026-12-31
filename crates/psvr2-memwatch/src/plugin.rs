@@ -56,11 +56,18 @@ pub struct UnityHandMapping {
     pub weapon_chain: Vec<String>,
     pub left_chain: Vec<String>,
     pub right_chain: Vec<String>,
+    pub match_collection_class: Option<String>,
+    pub match_collection_field: Option<String>,
+    pub match_link_field: Option<String>,
     pub equipped_field: Option<String>,
     pub ammo_field: Option<String>,
     pub max_ammo_field: Option<String>,
     pub infinite_ammo_field: Option<String>,
+    pub chambered_ptr_field: Option<String>,
     pub weapon_type_field: Option<String>,
+    pub is_automatic_field: Option<String>,
+    pub rpm_field: Option<String>,
+    pub muzzle_velocity_field: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -310,11 +317,18 @@ fn parse_unity_plugin(root: &JsonValue) -> Result<UnityMemoryPlugin, String> {
         weapon_chain: opt_str_vec(u, "weapon_chain"),
         left_chain: opt_str_vec(u, "left_chain"),
         right_chain: opt_str_vec(u, "right_chain"),
+        match_collection_class: opt_str(u, "match_collection_class"),
+        match_collection_field: opt_str(u, "match_collection_field"),
+        match_link_field: opt_str(u, "match_link_field"),
         equipped_field: opt_str(u, "equipped_field"),
         ammo_field: opt_str(u, "ammo_field"),
         max_ammo_field: opt_str(u, "max_ammo_field"),
         infinite_ammo_field: opt_str(u, "infinite_ammo_field"),
+        chambered_ptr_field: opt_str(u, "chambered_ptr_field"),
         weapon_type_field: opt_str(u, "weapon_type_field"),
+        is_automatic_field: opt_str(u, "is_automatic_field"),
+        rpm_field: opt_str(u, "rpm_field"),
+        muzzle_velocity_field: opt_str(u, "muzzle_velocity_field"),
     };
 
     let mut profiles = BTreeMap::new();
@@ -694,7 +708,7 @@ fn resolve_unity_hand_weapons(
         return (None, None, false);
     };
 
-    if plugin.unity.root_is_list {
+    let (mut lw, mut rw) = if plugin.unity.root_is_list {
         let Ok(elems) = ur.read_collection_objects(root_ptr, 8) else {
             return (None, None, false);
         };
@@ -719,7 +733,7 @@ fn resolve_unity_hand_weapons(
         }
         let lw = left_hand.and_then(|h| ur.follow_chain(h, &plugin.unity.weapon_chain).ok().flatten());
         let rw = right_hand.and_then(|h| ur.follow_chain(h, &plugin.unity.weapon_chain).ok().flatten());
-        (lw, rw, true)
+        (lw, rw)
     } else {
         // If the static root is a 1-element cache/collection (e.g. BONEWORKS RigManager._cache),
         // unwrap its single live instance automatically!
@@ -744,8 +758,45 @@ fn resolve_unity_hand_weapons(
         } else {
             ur.follow_chain(actual_root, &plugin.unity.right_chain).ok().flatten()
         };
-        (lw, rw, true)
+        (lw, rw)
+    };
+
+    // Optional inverse-link lookup (e.g. BONEWORKS: match Hand's held Grip against Gun._cache[].triggerGrip!)
+    if let (Some(mc_cls), Some(mc_field), Some(link_field)) = (
+        plugin.unity.match_collection_class.as_deref(),
+        plugin.unity.match_collection_field.as_deref(),
+        plugin.unity.match_link_field.as_deref(),
+    ) {
+        if lw.is_some() || rw.is_some() {
+            let mut matched_l = None;
+            let mut matched_r = None;
+            if let Ok(Some(gci)) = ur.find_class(&plugin.unity.assembly, mc_cls) {
+                if let Ok(Some(cache_ptr)) = ur.read_static_ptr(&gci, mc_field) {
+                    if let Ok(objs) = ur.read_collection_objects(cache_ptr, 128) {
+                        for obj in objs {
+                            if let Ok(Some(link_ptr)) = ur.read_field_ptr(obj, link_field) {
+                                if lw == Some(link_ptr) {
+                                    matched_l = Some(obj);
+                                }
+                                if rw == Some(link_ptr) {
+                                    matched_r = Some(obj);
+                                }
+                                if (lw.is_none() || matched_l.is_some())
+                                    && (rw.is_none() || matched_r.is_some())
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            lw = matched_l;
+            rw = matched_r;
+        }
     }
+
+    (lw, rw, true)
 }
 
 /// Evaluates Left and Right hands of any Unity (IL2CPP/Mono) game using its JSON plugin definition.
@@ -794,6 +845,16 @@ fn evaluate_unity_weapon_obj(
         }
     }
 
+    if let Some(ref ch_field) = plugin.unity.chambered_ptr_field {
+        if ur.read_field_ptr(gun, ch_field).ok().flatten().is_none() {
+            return PluginHandEval {
+                effect: TriggerEffect::Off,
+                label: format!("EMPTY / Unchambered [{obj_cls}] -> Off"),
+                object_class: obj_cls,
+            };
+        }
+    }
+
     let ammo = plugin
         .unity
         .ammo_field
@@ -812,11 +873,49 @@ fn evaluate_unity_weapon_obj(
         .unwrap_or(false);
 
     let mut matched_explicit: Option<&WeaponProfileEntry> = None;
+    let mut detail_tag = String::new();
+
     if let Some(ref wt_field) = plugin.unity.weapon_type_field {
         if let Some(wt_val) = ur.read_field_i32(gun, wt_field).ok().flatten() {
             matched_explicit = plugin.profiles.get(&wt_val.to_string());
         } else if let Some(wt_u8) = ur.read_field_u8(gun, wt_field).ok().flatten() {
             matched_explicit = plugin.profiles.get(&wt_u8.to_string());
+        }
+    } else if let Some(ref auto_field) = plugin.unity.is_automatic_field {
+        let is_auto = ur.read_field_bool(gun, auto_field).ok().flatten().unwrap_or(false);
+        let rpm = plugin
+            .unity
+            .rpm_field
+            .as_deref()
+            .and_then(|f| ur.read_field_f32(gun, f).ok().flatten());
+        let mv = plugin
+            .unity
+            .muzzle_velocity_field
+            .as_deref()
+            .and_then(|f| ur.read_field_f32(gun, f).ok().flatten());
+
+        if is_auto {
+            let fast = rpm.map(|r| r >= 750.0).unwrap_or(false);
+            let keys: &[&str] = if fast {
+                &["auto_fast", "smg", "auto", "rifle_auto"]
+            } else {
+                &["auto", "rifle_auto", "auto_fast", "smg"]
+            };
+            matched_explicit = keys.iter().find_map(|k| plugin.profiles.get(*k));
+            if let Some(r) = rpm {
+                detail_tag = format!(", auto {:.0} RPM", r);
+            } else {
+                detail_tag = ", auto".to_string();
+            }
+        } else {
+            let heavy = mv.map(|v| v >= 500.0).unwrap_or(false);
+            let keys: &[&str] = if heavy {
+                &["semi_heavy", "rifle_semi", "semi_light", "pistol"]
+            } else {
+                &["semi_light", "pistol", "semi_heavy"]
+            };
+            matched_explicit = keys.iter().find_map(|k| plugin.profiles.get(*k));
+            detail_tag = if heavy { ", semi heavy" } else { ", semi" }.to_string();
         }
     } else {
         matched_explicit = plugin
@@ -857,7 +956,7 @@ fn evaluate_unity_weapon_obj(
     PluginHandEval {
         effect: chosen.effect.clone(),
         label: format!(
-            "{} [{obj_cls}]{ammo_suffix} -> {}",
+            "{} [{obj_cls}{detail_tag}]{ammo_suffix} -> {}",
             chosen.label,
             chosen.effect.mode_name()
         ),
