@@ -37,6 +37,8 @@ struct MemPluginRuntime {
     state_text: String,
     left_status: String,
     right_status: String,
+    left_class: String,
+    right_class: String,
 }
 
 impl Default for MemPluginRuntime {
@@ -48,6 +50,8 @@ impl Default for MemPluginRuntime {
             state_text: "Disabled".to_string(),
             left_status: "—".to_string(),
             right_status: "—".to_string(),
+            left_class: String::new(),
+            right_class: String::new(),
         }
     }
 }
@@ -61,6 +65,7 @@ struct ModInstallRuntime {
 
 struct HubInner {
     plugins: Vec<GamePlugin>,
+    config_version: u64,
     enabled_mem_ids: HashSet<String>,
     mem_runtime: BTreeMap<String, MemPluginRuntime>,
     mod_runtime: BTreeMap<String, ModInstallRuntime>,
@@ -102,6 +107,7 @@ impl GamesManager {
         let gm = Arc::new(Self {
             inner: Arc::new(Mutex::new(HubInner {
                 plugins,
+                config_version: 1,
                 enabled_mem_ids,
                 mem_runtime,
                 mod_runtime: BTreeMap::new(),
@@ -211,6 +217,29 @@ impl GamesManager {
         }
     }
 
+    /// Reads the raw `.json` source of a local plugin by ID for editing in the UI.
+    pub fn read_plugin_raw(&self, plugin_id: &str) -> Result<(String, String), String> {
+        let dir = user_plugins_dir().ok_or_else(|| "HOME not set".to_string())?;
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(fname) = path.file_name().and_then(|n| n.to_str()) else { continue };
+                if fname == "catalog.json" || !is_safe_plugin_filename(fname) {
+                    continue;
+                }
+                let Ok(raw) = fs::read_to_string(&path) else { continue };
+                let matches = GamePlugin::from_json_str(&raw)
+                    .map(|p| p.id() == plugin_id)
+                    .unwrap_or(false)
+                    || fname == format!("{plugin_id}.json");
+                if matches {
+                    return Ok((fname.to_string(), raw));
+                }
+            }
+        }
+        Err(format!("Plugin '{plugin_id}' not found on disk"))
+    }
+
     /// Refreshes the plugin catalog directly from GitHub (`plugins/catalog.json` + each plugin file).
     pub fn refresh_from_github(&self) -> Result<String, String> {
         let dir = user_plugins_dir().ok_or_else(|| "HOME not set".to_string())?;
@@ -296,6 +325,7 @@ impl GamesManager {
         let reloaded = load_all_local_plugins();
         let mut inner = self.inner.lock().unwrap();
         inner.plugins = reloaded;
+        inner.config_version = inner.config_version.wrapping_add(1);
         let enabled_snapshot = inner.enabled_mem_ids.clone();
         let plugins_snapshot: Vec<(String, String)> = inner
             .plugins
@@ -532,7 +562,7 @@ impl GamesManager {
                         })
                         .collect();
                     plugins_json.push(format!(
-                        r#"{{"id":{},"name":{},"type":"ue4_memory","version":{},"author":{},"official":{},"singleplayer_only":{},"engine":{},"description":{},"process":{},"enabled":{enabled},"attached":{},"pid":{pid_j},"permission_error":{},"state_text":{},"left_status":{},"right_status":{},"profiles":[{}]}}"#,
+                        r#"{{"id":{},"name":{},"type":"ue4_memory","version":{},"author":{},"official":{},"singleplayer_only":{},"engine":{},"description":{},"process":{},"enabled":{enabled},"attached":{},"pid":{pid_j},"permission_error":{},"state_text":{},"left_status":{},"right_status":{},"left_class":{},"right_class":{},"profiles":[{}]}}"#,
                         escape_json_str(&u.id),
                         escape_json_str(&u.name),
                         escape_json_str(&u.version),
@@ -547,6 +577,8 @@ impl GamesManager {
                         escape_json_str(&rt.state_text),
                         escape_json_str(&rt.left_status),
                         escape_json_str(&rt.right_status),
+                        escape_json_str(&rt.left_class),
+                        escape_json_str(&rt.right_class),
                         prof_list.join(",")
                     ));
                 }
@@ -682,16 +714,35 @@ fn spawn_ue4_plugins_worker(gm: Arc<GamesManager>) {
 
                 let mut last_left: Option<TriggerEffect> = None;
                 let mut last_right: Option<TriggerEffect> = None;
+                let mut live_plugin = plugin.clone();
+                let mut seen_ver = gm.inner.lock().unwrap().config_version;
 
                 while ue.mem.is_alive() {
-                    let still_enabled = gm
-                        .inner
-                        .lock()
-                        .unwrap()
-                        .enabled_mem_ids
-                        .contains(&plugin.id);
+                    let (still_enabled, cur_ver) = {
+                        let inner = gm.inner.lock().unwrap();
+                        (inner.enabled_mem_ids.contains(&live_plugin.id), inner.config_version)
+                    };
                     if !still_enabled {
                         break;
+                    }
+                    // Hot-reload plugin profiles/fields immediately if user edited & saved!
+                    if cur_ver != seen_ver {
+                        seen_ver = cur_ver;
+                        let updated = {
+                            let inner = gm.inner.lock().unwrap();
+                            inner.plugins.iter().find_map(|p| match p {
+                                GamePlugin::Ue4Memory(u) if u.id == live_plugin.id => Some(u.clone()),
+                                _ => None,
+                            })
+                        };
+                        if let Some(u) = updated {
+                            live_plugin = u;
+                            last_left = None;
+                            last_right = None;
+                            eprintln!("[plugins/{}] Hot-reloaded updated plugin config!", live_plugin.id);
+                        } else {
+                            break;
+                        }
                     }
 
                     let Ok((_, _, pawn)) = ue.get_local_pawn() else {
@@ -699,23 +750,27 @@ fn spawn_ue4_plugins_worker(gm: Arc<GamesManager>) {
                         continue;
                     };
 
-                    let (left_eff, left_lbl, right_eff, right_lbl) = if pawn < 0x10000 {
+                    let (left_eff, left_lbl, left_cls, right_eff, right_lbl, right_cls) = if pawn < 0x10000 {
                         (
                             TriggerEffect::Off,
                             "In menu / loading -> Off".to_string(),
+                            String::new(),
                             TriggerEffect::Off,
                             "In menu / loading -> Off".to_string(),
+                            String::new(),
                         )
                     } else {
-                        let (l, r) = evaluate_ue4_plugin_pawn(&mut ue, plugin, pawn);
-                        (l.effect, l.label, r.effect, r.label)
+                        let (l, r) = evaluate_ue4_plugin_pawn(&mut ue, &live_plugin, pawn);
+                        (l.effect, l.label, l.object_class, r.effect, r.label, r.object_class)
                     };
 
                     {
                         let mut inner = gm.inner.lock().unwrap();
-                        let rt = inner.mem_runtime.entry(plugin.id.clone()).or_default();
+                        let rt = inner.mem_runtime.entry(live_plugin.id.clone()).or_default();
                         rt.left_status = left_lbl;
                         rt.right_status = right_lbl;
+                        rt.left_class = left_cls;
+                        rt.right_class = right_cls;
                     }
 
                     let mut changed = false;

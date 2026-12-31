@@ -256,6 +256,7 @@ fn parse_native_mod_plugin(root: &JsonValue) -> Result<NativeModPlugin, String> 
 pub struct PluginHandEval {
     pub effect: TriggerEffect,
     pub label: String,
+    pub object_class: String,
 }
 
 fn read_bool_prop(ue: &mut Ue4Reader, obj: u64, name: &str) -> Option<bool> {
@@ -312,6 +313,7 @@ fn evaluate_ue4_plugin_hand(
         return PluginHandEval {
             effect: TriggerEffect::Off,
             label: "No controller -> Off".to_string(),
+            object_class: String::new(),
         };
     }
 
@@ -323,14 +325,19 @@ fn evaluate_ue4_plugin_hand(
         return PluginHandEval {
             effect: TriggerEffect::Off,
             label: "Empty hand -> Off".to_string(),
+            object_class: String::new(),
         };
     };
+
+    let obj_cls = ue.object_class_name(gun).unwrap_or_default();
+    let cls_lower = obj_cls.to_ascii_lowercase();
 
     if let Some(ref eq_prop) = plugin.hands.equipped_prop {
         if !read_bool_prop(ue, gun, eq_prop).unwrap_or(false) {
             return PluginHandEval {
                 effect: TriggerEffect::Off,
                 label: "Holstered / Empty hand -> Off".to_string(),
+                object_class: obj_cls,
             };
         }
     }
@@ -352,39 +359,45 @@ fn evaluate_ue4_plugin_hand(
         .and_then(|p| read_bool_prop(ue, gun, p))
         .unwrap_or(false);
 
+    // Match profile either by exact WeaponType byte/int or by UClass/object name substring
+    let mut matched_explicit: Option<&WeaponProfileEntry> = None;
+    if let Some(ref wt_prop) = plugin.hands.weapon_type_prop {
+        if let Some(wt_val) = read_u8_prop(ue, gun, wt_prop) {
+            matched_explicit = plugin.profiles.get(&wt_val.to_string());
+        }
+    } else {
+        matched_explicit = plugin
+            .profiles
+            .iter()
+            .find(|(k, _)| cls_lower.contains(k.as_str()))
+            .map(|(_, v)| v);
+    }
+
+    // If the plugin defines an ammo_prop (firearm property) and the held object does NOT
+    // even have that property (e.g. holding an enemy, knife, box, or magazine in HeldObject)
+    // AND its class didn't explicitly match a configured profile -> treat as non-weapon -> Off!
+    if plugin.hands.ammo_prop.is_some() && ammo.is_none() && matched_explicit.is_none() {
+        return PluginHandEval {
+            effect: TriggerEffect::Off,
+            label: format!("Non-weapon [{obj_cls}] -> Off"),
+            object_class: obj_cls,
+        };
+    }
+
     if !infinite {
         if let Some(a) = ammo {
             if a <= 0 {
                 let max_str = max_ammo.map(|m| format!("/{m}")).unwrap_or_default();
                 return PluginHandEval {
                     effect: TriggerEffect::Off,
-                    label: format!("EMPTY ({a}{max_str}) -> Off"),
+                    label: format!("EMPTY [{obj_cls}] ({a}{max_str}) -> Off"),
+                    object_class: obj_cls,
                 };
             }
         }
     }
 
-    // Match profile either by exact WeaponType byte/int or by UClass/object name substring
-    let chosen: &WeaponProfileEntry = if let Some(ref wt_prop) = plugin.hands.weapon_type_prop {
-        let wt_key = read_u8_prop(ue, gun, wt_prop)
-            .map(|v| v.to_string())
-            .unwrap_or_default();
-        plugin
-            .profiles
-            .get(&wt_key)
-            .unwrap_or(&plugin.default_profile)
-    } else {
-        let cls = ue
-            .object_class_name(gun)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        plugin
-            .profiles
-            .iter()
-            .find(|(k, _)| cls.contains(k.as_str()))
-            .map(|(_, v)| v)
-            .unwrap_or(&plugin.default_profile)
-    };
+    let chosen: &WeaponProfileEntry = matched_explicit.unwrap_or(&plugin.default_profile);
 
     let ammo_suffix = match (ammo, max_ammo) {
         (Some(a), Some(m)) => format!(" ({a}/{m})"),
@@ -394,7 +407,12 @@ fn evaluate_ue4_plugin_hand(
 
     PluginHandEval {
         effect: chosen.effect.clone(),
-        label: format!("{}{} -> {}", chosen.label, ammo_suffix, chosen.effect.mode_name()),
+        label: format!(
+            "{} [{obj_cls}]{ammo_suffix} -> {}",
+            chosen.label,
+            chosen.effect.mode_name()
+        ),
+        object_class: obj_cls,
     }
 }
 

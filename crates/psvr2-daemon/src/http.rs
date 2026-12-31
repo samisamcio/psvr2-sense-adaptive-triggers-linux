@@ -320,6 +320,30 @@ fn route_http(
                 }
             }
         }
+        ("POST", "/api/v1/games/plugin/raw") => {
+            let parsed = json::parse(body).ok();
+            let id = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("id").and_then(|s| s.as_str()))
+                .unwrap_or("");
+            match games_mgr.read_plugin_raw(id) {
+                Ok((filename, raw_json)) => send_json(
+                    stream,
+                    200,
+                    &format!(
+                        r#"{{"ok":true,"id":{},"filename":{},"json":{}}}"#,
+                        escape_json_str(id),
+                        escape_json_str(&filename),
+                        escape_json_str(&raw_json)
+                    ),
+                ),
+                Err(e) => send_json(
+                    stream,
+                    404,
+                    &format!(r#"{{"ok":false,"error":{}}}"#, escape_json_str(&e)),
+                ),
+            }
+        }
         ("POST", "/api/v1/games/plugin/delete") => {
             let parsed = json::parse(body).ok();
             let id = parsed

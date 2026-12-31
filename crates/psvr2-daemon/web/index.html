@@ -330,6 +330,50 @@
     <!-- Dynamically rendered JSON Plugins (UE4 Memory Watchers + Native Auto-Install Mods) -->
     <section id="pluginsGrid" class="grid-2"></section>
 
+    <!-- Plugin Editor Card (opened when clicking "Edit Plugin" on any card) -->
+    <section id="pluginEditorCard" class="card" style="display:none; border-color: rgba(6,182,212,0.55);">
+      <div class="card-head">
+        <div>
+          <div class="card-title">Edit Plugin: <span id="editPluginTitle" style="color:var(--accent2);"></span></div>
+          <div class="subtitle" id="editPluginFile" style="margin-top:3px;"></div>
+        </div>
+        <button class="btn small" onclick="closePluginEditor()">Close Editor</button>
+      </div>
+
+      <!-- Quick "+ Add Weapon Profile" helper for UE4 plugins -->
+      <div id="editWeaponHelper" class="info-box" style="display:grid; gap:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <strong>Quick Add / Update Weapon Profile</strong>
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <span id="editLiveClassPill" class="meta-pill">Live held class: —</span>
+            <button class="btn small" onclick="useLiveWeaponClass()">Use Live Class</button>
+          </div>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <input type="text" id="editWeaponKey" placeholder="Match key (e.g. shotgun, smg, ak, or 1)" style="width:240px; padding:6px 8px;" />
+          <input type="text" id="editWeaponLabel" placeholder="Label (e.g. Shotgun)" style="width:160px; padding:6px 8px;" />
+          <select id="editWeaponPreset" style="width:220px; padding:6px 8px;">
+            <option value="shotgun">Shotgun (Heavy break 2..8, str 8)</option>
+            <option value="smg">SMG / UZI (Vibration 35 Hz, amp 7)</option>
+            <option value="rifle">Rifle (Medium break 2..6, str 6)</option>
+            <option value="pistol">Pistol (Light crisp 2..4, str 3)</option>
+            <option value="bow">Bow (Draw 1..7 + snap 7)</option>
+            <option value="off">Off (Neutral — ignore this item)</option>
+          </select>
+          <button class="btn primary small" onclick="addWeaponProfileToEditor()">+ Add / Update Weapon</button>
+        </div>
+        <div class="subtitle">Tip: Pick up any new gun in VR while the plugin is enabled — its exact class name shows up in <strong>Live held class</strong> above. Click <strong>Use Live Class</strong>, choose a preset, and click <strong>Save Changes</strong> (hot-reloads immediately without restarting the game!).</div>
+      </div>
+
+      <textarea id="editPluginJson" rows="16" style="font-family:var(--mono); font-size:12px;"></textarea>
+      <div id="editPluginMsg" class="info-box" style="display:none;"></div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <button class="btn success" onclick="saveEditedPlugin()">Save Changes (Hot-Reload)</button>
+        <button class="btn primary" onclick="publishEditedPlugin()">Publish Update to GitHub</button>
+        <button class="btn small" onclick="closePluginEditor()">Cancel</button>
+      </div>
+    </section>
+
     <!-- Interactive UE4 Plugin Creator Wizard (Memory Diff + Publish to GitHub) -->
     <section class="card">
       <div class="card-head">
@@ -958,6 +1002,7 @@ function renderUe4PluginCard(p, ptraceScope) {
       <button class="btn ${p.enabled ? 'danger' : 'primary'}" onclick="toggleMemPlugin('${escapeHtml(p.id)}', ${!p.enabled})">
         ${p.enabled ? 'Disable' : 'Enable'} ${escapeHtml(p.name)}
       </button>
+      <button class="btn small" onclick="openPluginEditor('${escapeHtml(p.id)}', '${escapeHtml(p.name).replace(/'/g, "\\'")}', 'ue4_memory')">Edit Plugin</button>
       <button class="btn danger small" onclick="deletePlugin('${escapeHtml(p.id)}', '${escapeHtml(p.name).replace(/'/g, "\\'")}')">Delete Plugin</button>
     </div>
     ${permWarn}
@@ -1016,6 +1061,7 @@ function renderNativeModCard(p) {
         ${p.install_busy ? 'Installing…' : (p.mod_installed ? 'Reinstall / Update Mod' : 'Auto-Install Mod (One-Click)')}
       </button>
       ${p.mod_installed ? `<button class="btn danger small" ${p.install_busy ? 'disabled' : ''} onclick="uninstallNativeMod('${escapeHtml(p.id)}')">Uninstall Mod</button>` : ''}
+      <button class="btn small" onclick="openPluginEditor('${escapeHtml(p.id)}', '${escapeHtml(p.name).replace(/'/g, "\\'")}', 'native_mod')">Edit Plugin</button>
       <button class="btn danger small" ${p.install_busy ? 'disabled' : ''} onclick="deletePlugin('${escapeHtml(p.id)}', '${escapeHtml(p.name).replace(/'/g, "\\'")}')">Delete Plugin</button>
     </div>
     ${installMsg}
@@ -1076,6 +1122,17 @@ function renderGamesStatus(g) {
       grid.innerHTML = plugins.map(p =>
         p.type === 'ue4_memory' ? renderUe4PluginCard(p, ps) : renderNativeModCard(p)
       ).join('');
+    }
+  }
+
+  // Keep live held class indicator updated if plugin editor is open
+  if (editingPluginId) {
+    const ep = plugins.find(x => x.id === editingPluginId);
+    const pill = document.getElementById('editLiveClassPill');
+    if (ep && ep.type === 'ue4_memory') {
+      const liveCls = ep.right_class || ep.left_class || '';
+      pill.textContent = liveCls ? `Live held class: ${liveCls}` : 'Live held class: (empty hand)';
+      pill.dataset.liveClass = liveCls;
     }
   }
 
@@ -1166,7 +1223,131 @@ async function deletePlugin(id, name) {
     body: JSON.stringify({ id })
   });
   const data = await res.json();
+  if (editingPluginId === id) closePluginEditor();
   if (data.games) renderGamesStatus(data.games);
+}
+
+// ---------------- Plugin Editor ----------------
+let editingPluginId = null;
+let editingPluginName = '';
+
+async function openPluginEditor(id, name, ptype) {
+  editingPluginId = id;
+  editingPluginName = name;
+  const card = document.getElementById('pluginEditorCard');
+  const msg = document.getElementById('editPluginMsg');
+  msg.style.display = 'none';
+  document.getElementById('editPluginTitle').textContent = name;
+  document.getElementById('editWeaponHelper').style.display = (ptype === 'ue4_memory') ? 'grid' : 'none';
+
+  const res = await fetch('/api/v1/games/plugin/raw', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id })
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    alert('Failed loading plugin: ' + (data.error || 'unknown error'));
+    editingPluginId = null;
+    return;
+  }
+  document.getElementById('editPluginFile').textContent = 'File: ~/.config/psvr2-triggers/plugins/' + data.filename;
+  document.getElementById('editPluginJson').value = data.json;
+  card.style.display = 'flex';
+  card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  refreshGamesStatus();
+}
+
+function closePluginEditor() {
+  editingPluginId = null;
+  document.getElementById('pluginEditorCard').style.display = 'none';
+}
+
+function useLiveWeaponClass() {
+  const pill = document.getElementById('editLiveClassPill');
+  const cls = (pill.dataset.liveClass || '').trim();
+  if (!cls) {
+    alert('No object is currently held in-game (make sure the plugin is Enabled and hold the weapon in VR).');
+    return;
+  }
+  // Strip trailing _C or BP_ prefix for a clean match key
+  const cleanKey = cls.replace(/^BP_/i, '').replace(/_C$/i, '').toLowerCase();
+  document.getElementById('editWeaponKey').value = cleanKey || cls.toLowerCase();
+  if (!document.getElementById('editWeaponLabel').value.trim()) {
+    document.getElementById('editWeaponLabel').value = cleanKey.replace(/_/g, ' ');
+  }
+}
+
+function addWeaponProfileToEditor() {
+  const ta = document.getElementById('editPluginJson');
+  const key = document.getElementById('editWeaponKey').value.trim().toLowerCase();
+  const label = document.getElementById('editWeaponLabel').value.trim() || key;
+  const preset = document.getElementById('editWeaponPreset').value;
+  if (!key) {
+    alert('Enter a match key (e.g. shotgun, smg, ak, or click Use Live Class).');
+    return;
+  }
+  let obj;
+  try {
+    obj = JSON.parse(ta.value);
+  } catch (e) {
+    alert('Current JSON has a syntax error: ' + e);
+    return;
+  }
+  if (!obj.profiles || typeof obj.profiles !== 'object') obj.profiles = {};
+
+  const presets = {
+    shotgun: { label, mode: 'weapon', start_position: 2, end_position: 8, strength: 8 },
+    smg:     { label, mode: 'vibration', position: 2, amplitude: 7, frequency: 35 },
+    rifle:   { label, mode: 'weapon', start_position: 2, end_position: 6, strength: 6 },
+    pistol:  { label, mode: 'weapon', start_position: 2, end_position: 4, strength: 3 },
+    bow:     { label, mode: 'bow', start_position: 1, end_position: 7, strength: 7, snap_force: 7 },
+    off:     { label, mode: 'off' },
+  };
+  obj.profiles[key] = presets[preset] || presets.pistol;
+  ta.value = JSON.stringify(obj, null, 2) + '\n';
+  document.getElementById('editWeaponKey').value = '';
+  document.getElementById('editWeaponLabel').value = '';
+}
+
+async function saveEditedPlugin() {
+  const raw = document.getElementById('editPluginJson').value.trim();
+  const msg = document.getElementById('editPluginMsg');
+  const res = await fetch('/api/v1/games/wizard/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: editingPluginId || '', json: raw })
+  });
+  const data = await res.json();
+  msg.style.display = 'block';
+  if (!data.ok) {
+    msg.className = 'error-box';
+    msg.textContent = 'Save error: ' + (data.error || 'invalid JSON');
+  } else {
+    msg.className = 'info-box';
+    msg.innerHTML = `<strong>Saved &amp; hot-reloaded!</strong> Active immediately in-game (<span class="code-inline">${escapeHtml(data.saved_path)}</span>).`;
+    if (data.games) renderGamesStatus(data.games);
+  }
+}
+
+async function publishEditedPlugin() {
+  const raw = document.getElementById('editPluginJson').value.trim();
+  const msg = document.getElementById('editPluginMsg');
+  const res = await fetch('/api/v1/games/wizard/publish', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: editingPluginId || '', name: editingPluginName || editingPluginId || 'Plugin', json: raw })
+  });
+  const data = await res.json();
+  msg.style.display = 'block';
+  if (!data.ok) {
+    msg.className = 'error-box';
+    msg.textContent = 'Publish error: ' + (data.error || 'unknown error');
+  } else {
+    msg.className = 'info-box';
+    msg.innerHTML = `<strong>Opened GitHub Publish Page!</strong> Also saved locally (<span class="code-inline">${escapeHtml(data.saved_path)}</span>). Don't forget to list <span class="code-inline">"${escapeHtml(editingPluginId)}.json"</span> in <a href="${escapeHtml(data.catalog_url)}" target="_blank" style="color:#67e8f9;">plugins/catalog.json</a>!`;
+    if (data.games) renderGamesStatus(data.games);
+  }
 }
 
 async function installNativeMod(id) {
