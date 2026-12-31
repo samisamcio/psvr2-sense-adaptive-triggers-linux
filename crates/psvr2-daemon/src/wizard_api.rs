@@ -86,7 +86,7 @@ impl WizardManager {
                         escape_json_str(&proc_name),
                         escape_json_str(&exe.to_string_lossy())
                     ));
-                } else if let Some((exe, engine_tag)) = find_unity_game_exe(&gpath) {
+                } else if let Some((exe, engine_tag)) = find_unity_game_exe(&gpath, 0) {
                     let proc_name = exe
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
@@ -566,45 +566,64 @@ impl WizardManager {
     }
 }
 
-fn find_unity_game_exe(dir: &Path) -> Option<(PathBuf, &'static str)> {
-    let has_unity_player = dir.join("UnityPlayer.dll").is_file();
-    let has_il2cpp = dir.join("GameAssembly.dll").is_file();
-    if !has_unity_player && !has_il2cpp {
+fn find_unity_game_exe(dir: &Path, depth: usize) -> Option<(PathBuf, &'static str)> {
+    if depth > 2 {
         return None;
     }
-    let engine_tag = if has_il2cpp {
-        "unity_il2cpp"
-    } else {
-        "unity_mono"
-    };
-    let Ok(entries) = fs::read_dir(dir) else { return None };
-    let mut best: Option<PathBuf> = None;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
+    let has_unity_player = dir.join("UnityPlayer.dll").is_file();
+    let has_il2cpp = dir.join("GameAssembly.dll").is_file();
+    if has_unity_player || has_il2cpp {
+        let engine_tag = if has_il2cpp {
+            "unity_il2cpp"
+        } else {
+            "unity_mono"
+        };
+        let Ok(entries) = fs::read_dir(dir) else { return None };
+        let mut best: Option<PathBuf> = None;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            let lower = name.to_ascii_lowercase();
+            if !lower.ends_with(".exe")
+                || lower.contains("crashhandler")
+                || lower.contains("unins")
+                || lower.contains("redist")
+                || lower.contains("setup")
+                || lower.contains("launcher")
+            {
+                continue;
+            }
+            // Prefer the .exe that has a matching `<stem>_Data` folder!
+            let stem = &name[..name.len() - 4];
+            if dir.join(format!("{stem}_Data")).is_dir() {
+                return Some((path, engine_tag));
+            }
+            if best.is_none() {
+                best = Some(path);
+            }
         }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-        let lower = name.to_ascii_lowercase();
-        if !lower.ends_with(".exe")
-            || lower.contains("crashhandler")
-            || lower.contains("unins")
-            || lower.contains("redist")
-            || lower.contains("setup")
-            || lower.contains("launcher")
-        {
-            continue;
-        }
-        // Prefer the .exe that has a matching `<stem>_Data` folder!
-        let stem = &name[..name.len() - 4];
-        if dir.join(format!("{stem}_Data")).is_dir() {
-            return Some((path, engine_tag));
-        }
-        if best.is_none() {
-            best = Some(path);
+        if let Some(p) = best {
+            return Some((p, engine_tag));
         }
     }
-    best.map(|p| (p, engine_tag))
+
+    // Some Unity games nest the build one folder deeper (e.g. BONEWORKS/BONEWORKS/BONEWORKS.exe)
+    let Ok(entries) = fs::read_dir(dir) else { return None };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let dname = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if !dname.ends_with("_data") && dname != "monobleedingedge" && dname != "mods" {
+                if let Some(found) = find_unity_game_exe(&path, depth + 1) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn find_ue4_shipping_exe(dir: &Path, depth: usize) -> Option<PathBuf> {

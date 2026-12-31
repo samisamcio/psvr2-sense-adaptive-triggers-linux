@@ -47,10 +47,15 @@ fn main() {
         }
         "inspect-unity" => {
             if args.len() < 3 {
-                eprintln!("Usage: psvr2-memwatch inspect-unity <Process.exe>");
+                eprintln!("Usage: psvr2-memwatch inspect-unity <Process.exe> [--statics] [--class <Name>]");
                 std::process::exit(2);
             }
-            run_inspect_unity(&args[2]);
+            let dump_statics = args.iter().any(|a| a == "--statics");
+            let class_filter = args
+                .windows(2)
+                .find(|w| w[0] == "--class")
+                .map(|w| w[1].clone());
+            run_inspect_unity(&args[2], dump_statics, class_filter.as_deref());
         }
         "scan-exe" => {
             if args.len() < 3 {
@@ -128,8 +133,74 @@ fn run_scan_exe(path: &str) {
     }
 }
 
-fn run_inspect_unity(exe_name: &str) {
+fn run_inspect_unity(exe_name: &str, dump_statics: bool, class_filter: Option<&str>) {
     eprintln!("[memwatch] Attaching read-only to Unity process {exe_name}...");
+    if let Some(cf) = class_filter {
+        let mut ur = match UnityReader::attach(exe_name) {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("[memwatch] Unity attach failed: {e}");
+                std::process::exit(1);
+            }
+        };
+        let cf_l = cf.to_ascii_lowercase();
+        if let Ok(classes) = ur.list_classes_in_assembly("") {
+            for ci in classes {
+                if ci.name.to_ascii_lowercase().contains(&cf_l) {
+                    println!("=== [{}] {} (ptr=0x{:x}, static=0x{:x}) ===", ci.assembly, ci.name, ci.ptr, ci.static_fields_ptr);
+                    if let Ok(fields) = ur.class_fields(ci.ptr) {
+                        for f in fields {
+                            println!("  {}+0x{:03x} (tc=0x{:02x}) {}  [{}]", if f.is_static { "STATIC " } else { "" }, f.offset, f.type_code, f.name, f.owner_class);
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if dump_statics {
+        let mut ur = match UnityReader::attach(exe_name) {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("[memwatch] Unity attach failed: {e}");
+                std::process::exit(1);
+            }
+        };
+        println!("Attached Unity {:?} pid={}", ur.backend, ur.mem.pid);
+        if let Ok(asms) = ur.list_assemblies() {
+            println!("Assemblies ({}): {}", asms.len(), asms.iter().map(|(n,_)| n.as_str()).collect::<Vec<_>>().join(", "));
+        }
+        if let Ok(classes) = ur.list_classes_in_assembly("") {
+            println!("Total game classes: {}", classes.len());
+            let mut hits = 0usize;
+            for ci in classes {
+                if ci.static_fields_ptr < 0x10000 { continue; }
+                let Ok(fields) = ur.class_fields(ci.ptr) else { continue };
+                for f in fields {
+                    if !f.is_static || f.is_literal { continue; }
+                    if !matches!(f.type_code, 0x12 | 0x15 | 0x1c) { continue; }
+                    let Ok(ptr) = ur.mem.read_u64(ci.static_fields_ptr + (f.offset as u64)) else { continue };
+                    if ptr < 0x10000 { continue; }
+                    let ocls = ur.object_class_name(ptr).unwrap_or_default();
+                    if ocls.is_empty() || ocls == "String" || ocls.starts_with("Action") || ocls.starts_with("Func") || ocls.starts_with("UnityEvent") {
+                        continue;
+                    }
+                    let cl = ci.name.to_ascii_lowercase();
+                    let fl = f.name.to_ascii_lowercase();
+                    let ol = ocls.to_ascii_lowercase();
+                    let interesting = ["hand","player","rig","gun","weapon","grab","grip","invent","ctrl","control","phys","interact","avatar","manager","slz","body","marrow","cache"]
+                        .iter()
+                        .any(|k| cl.contains(k) || fl.contains(k) || ol.contains(k));
+                    if interesting {
+                        println!("  [{}] {}.{} -> {} (0x{:x})", ci.assembly, ci.name, f.name, ocls, ptr);
+                        hits += 1;
+                    }
+                }
+            }
+            println!("Total interesting live static refs: {hits}");
+        }
+        return;
+    }
     match take_unity_snapshot(exe_name, "inspect") {
         Ok(snap) => {
             println!(
@@ -138,11 +209,15 @@ fn run_inspect_unity(exe_name: &str) {
                 snap.root_count,
                 snap.entries.len()
             );
-            for (k, e) in snap.entries.iter().take(200) {
-                println!("  {k} = {}", e.val.describe());
+            let mut by_root: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+            for e in snap.entries.values() {
+                *by_root.entry(format!("{}.{}", e.root_class, e.root_static_field)).or_default() += 1;
             }
-            if snap.entries.len() > 200 {
-                println!("  ... ({} more entries)", snap.entries.len() - 200);
+            for (rk, cnt) in &by_root {
+                println!("  [root] {rk} ({cnt} fields)");
+            }
+            for (k, e) in snap.entries.iter().filter(|(k, _)| k.starts_with("RigManager") || k.starts_with("Hand.")).take(80) {
+                println!("  {k} = {}", e.val.describe());
             }
         }
         Err(e) => {

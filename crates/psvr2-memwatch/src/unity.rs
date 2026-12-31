@@ -55,6 +55,9 @@ pub struct UnityReader {
     il2cpp_field_count_off: u64,
     il2cpp_static_fields_off: u64,
     il2cpp_parent_off: u64,
+    il2cpp_image_type_count_off: u64,
+    il2cpp_image_type_start_off: u64,
+    il2cpp_image_type_start_indirect: bool,
     // Mono globals
     mono_loaded_assemblies_addr: u64,
     mono_root_domain_addr: u64,
@@ -91,42 +94,60 @@ impl UnityReader {
         // 1. Parse il2cpp_domain_get_assemblies -> s_Assemblies_end & s_Assemblies_begin
         let dga_rva = pe
             .export_rva("il2cpp_domain_get_assemblies")
+            .map(|r| pe.follow_jmp(r))
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing il2cpp_domain_get_assemblies"))?;
-        let dga_bytes = pe.read_rva(dga_rva, 48)?;
-        let (end_rva, begin_rva) = parse_il2cpp_assemblies_rvas(dga_rva, dga_bytes).ok_or_else(|| {
+        let (end_rva, begin_rva) = parse_il2cpp_assemblies_rvas(&pe, dga_rva).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "could not parse s_Assemblies from il2cpp_domain_get_assemblies")
         })?;
 
-        // 2. Parse il2cpp_image_get_class -> s_TypeInfoDefinitionTable
+        // 2. Parse il2cpp_image_get_class -> s_TypeInfoDefinitionTable + typeStart layout
         let igc_rva = pe
             .export_rva("il2cpp_image_get_class")
+            .map(|r| pe.follow_jmp(r))
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing il2cpp_image_get_class"))?;
         let table_rva = parse_il2cpp_type_table_rva(&pe, igc_rva).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "could not parse s_TypeInfoDefinitionTable from il2cpp_image_get_class")
         })?;
 
-        // 3. Auto-read struct offsets from 1-line getters (with Unity 2022.3 defaults)
+        let (image_type_start_off, image_type_start_indirect) = pe
+            .read_rva(igc_rva, 16)
+            .ok()
+            .and_then(parse_il2cpp_image_type_start)
+            .unwrap_or((0x28, true));
+
+        let image_type_count_off = pe
+            .export_rva("il2cpp_image_get_class_count")
+            .map(|r| pe.follow_jmp(r))
+            .and_then(|r| pe.read_rva(r, 12).ok())
+            .and_then(parse_mov_eax_rcx_disp)
+            .unwrap_or(if image_type_start_indirect { 0x18 } else { 0x1C });
+
+        // 3. Auto-read Il2CppClass struct offsets from getters (following E9 thunks!)
         let static_fields_off = pe
             .export_rva("il2cpp_class_get_static_field_data")
+            .map(|r| pe.follow_jmp(r))
             .and_then(|r| pe.read_rva(r, 12).ok())
             .and_then(parse_mov_rax_rcx_disp)
             .unwrap_or(0xB8);
 
         let parent_off = pe
             .export_rva("il2cpp_class_get_parent")
+            .map(|r| pe.follow_jmp(r))
             .and_then(|r| pe.read_rva(r, 12).ok())
             .and_then(parse_mov_rax_rcx_disp)
             .unwrap_or(0x58);
 
         let field_count_off = pe
             .export_rva("il2cpp_class_num_fields")
+            .map(|r| pe.follow_jmp(r))
             .and_then(|r| pe.read_rva(r, 12).ok())
             .and_then(parse_movzx_eax_rcx_disp)
             .unwrap_or(0x124);
 
         let fields_off = pe
             .export_rva("il2cpp_class_get_fields")
-            .and_then(|r| pe.read_rva(r, 80).ok())
+            .map(|r| pe.follow_jmp(r))
+            .and_then(|r| pe.read_rva(r, 140).ok())
             .and_then(parse_il2cpp_fields_off)
             .unwrap_or(0x80);
 
@@ -141,6 +162,9 @@ impl UnityReader {
             il2cpp_field_count_off: field_count_off,
             il2cpp_static_fields_off: static_fields_off,
             il2cpp_parent_off: parent_off,
+            il2cpp_image_type_count_off: image_type_count_off,
+            il2cpp_image_type_start_off: image_type_start_off,
+            il2cpp_image_type_start_indirect: image_type_start_indirect,
             mono_loaded_assemblies_addr: 0,
             mono_root_domain_addr: 0,
             mono_image_cache_off: 0,
@@ -181,6 +205,9 @@ impl UnityReader {
             il2cpp_field_count_off: 0,
             il2cpp_static_fields_off: 0,
             il2cpp_parent_off: 0,
+            il2cpp_image_type_count_off: 0,
+            il2cpp_image_type_start_off: 0,
+            il2cpp_image_type_start_indirect: false,
             mono_loaded_assemblies_addr: dll_base + loaded_asm_rva,
             mono_root_domain_addr: dll_base + root_domain_rva,
             mono_image_cache_off: 0x4D0,
@@ -309,10 +336,25 @@ impl UnityReader {
 
             match self.backend {
                 UnityBackend::Il2Cpp => {
-                    let type_count = self.mem.read_u32(img_ptr + 0x18).unwrap_or(0).min(20_000);
-                    let handle_ptr = self.mem.read_u64(img_ptr + 0x28).unwrap_or(0);
-                    if handle_ptr < 0x10000 { continue; }
-                    let type_start = self.mem.read_u32(handle_ptr).unwrap_or(0);
+                    let type_count = self
+                        .mem
+                        .read_u32(img_ptr + self.il2cpp_image_type_count_off)
+                        .unwrap_or(0)
+                        .min(30_000);
+                    let type_start = if self.il2cpp_image_type_start_indirect {
+                        let handle_ptr = self
+                            .mem
+                            .read_u64(img_ptr + self.il2cpp_image_type_start_off)
+                            .unwrap_or(0);
+                        if handle_ptr < 0x10000 {
+                            continue;
+                        }
+                        self.mem.read_u32(handle_ptr).unwrap_or(0)
+                    } else {
+                        self.mem
+                            .read_u32(img_ptr + self.il2cpp_image_type_start_off)
+                            .unwrap_or(0)
+                    };
                     let table_ptr = self.mem.read_u64(self.il2cpp_type_info_table_addr).unwrap_or(0);
                     if table_ptr < 0x10000 { continue; }
 
@@ -653,6 +695,97 @@ impl UnityReader {
         Ok(out)
     }
 
+    /// Reads reference-type values from a C# `Dictionary<RefK, RefV>`.
+    pub fn read_dict_values(&mut self, dict_ptr: u64, limit: usize) -> io::Result<Vec<u64>> {
+        if dict_ptr < 0x10000 {
+            return Ok(Vec::new());
+        }
+        let cls = self.object_class(dict_ptr)?;
+        if cls < 0x10000 {
+            return Ok(Vec::new());
+        }
+        let entries_off = self
+            .find_field(cls, "entries", false)
+            .ok()
+            .flatten()
+            .map(|f| f.offset as u64)
+            .unwrap_or(0x18);
+        let count_off = self
+            .find_field(cls, "count", false)
+            .ok()
+            .flatten()
+            .map(|f| f.offset as u64)
+            .unwrap_or(0x20);
+
+        let entries_arr = self.mem.read_u64(dict_ptr + entries_off)?;
+        let count = self.mem.read_i32(dict_ptr + count_off)?;
+        if entries_arr < 0x10000 || count <= 0 || count > 4096 {
+            return Ok(Vec::new());
+        }
+        let arr_len = self.mem.read_u64(entries_arr + 0x18).unwrap_or(0) as usize;
+        let max_scan = (count as usize).min(arr_len).min(2048);
+
+        let mut out = Vec::new();
+        for i in 0..max_scan {
+            // Entry<RefK, RefV> layout: +0x00 hashCode(i32), +0x04 next(i32), +0x08 key(u64), +0x10 value(u64)
+            let base = entries_arr + 0x20 + (i as u64) * 24;
+            let Ok(hash) = self.mem.read_i32(base) else { break };
+            if hash < 0 {
+                continue;
+            }
+            if let Ok(val) = self.mem.read_u64(base + 0x10) {
+                if val >= 0x10000 {
+                    out.push(val);
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Reads object references from a `List<T>`, `Dictionary<K, V>`, or thin wrapper
+    /// (such as Stress Level Zero's `ComponentCache<T>` wrapping `m_Cache`).
+    pub fn read_collection_objects(&mut self, obj_ptr: u64, limit: usize) -> io::Result<Vec<u64>> {
+        if obj_ptr < 0x10000 {
+            return Ok(Vec::new());
+        }
+        let cname = self.object_class_name(obj_ptr).unwrap_or_default();
+        if cname.starts_with("List`") {
+            return self.read_list_objects(obj_ptr, limit);
+        }
+        if cname.starts_with("Dictionary`") {
+            return self.read_dict_values(obj_ptr, limit);
+        }
+        // Thin cache wrapper (e.g. ComponentCache<T> -> m_Cache)
+        let cls = self.object_class(obj_ptr)?;
+        if cls >= 0x10000 {
+            if let Ok(fields) = self.class_fields(cls) {
+                for f in fields {
+                    if f.is_static || f.is_literal {
+                        continue;
+                    }
+                    if matches!(f.type_code, 0x12 | 0x15 | 0x1c) {
+                        // In generic instantiations, an uninitialized field offset 0 means +0x10 (past Object header)
+                        let off = if f.offset < 0x10 { 0x10u64 } else { f.offset as u64 };
+                        if let Ok(inner) = self.mem.read_u64(obj_ptr + off) {
+                            if inner >= 0x10000 {
+                                let ic = self.object_class_name(inner).unwrap_or_default();
+                                if ic.starts_with("Dictionary`") {
+                                    return self.read_dict_values(inner, limit);
+                                } else if ic.starts_with("List`") {
+                                    return self.read_list_objects(inner, limit);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Vec::new())
+    }
+
     /// Follows a chain of C# reference fields (e.g. `["CurrentPickup", "Gun"]`).
     pub fn follow_chain(&mut self, start_obj: u64, chain: &[String]) -> io::Result<Option<u64>> {
         let mut cur = start_obj;
@@ -772,6 +905,22 @@ impl PeImage {
         let end = (raw + len).min(self.data.len());
         Ok(&self.data[raw..end])
     }
+
+    fn follow_jmp(&self, mut rva: u64) -> u64 {
+        for _ in 0..4 {
+            let Ok(b) = self.read_rva(rva, 5) else { break };
+            if b.len() >= 5 && b[0] == 0xE9 {
+                let disp = i32::from_le_bytes(b[1..5].try_into().unwrap()) as i64;
+                let next = (rva as i64) + 5 + disp;
+                if next > 0 {
+                    rva = next as u64;
+                    continue;
+                }
+            }
+            break;
+        }
+        rva
+    }
 }
 
 fn find_mapped_dll(maps: &str, needle_lower: &str) -> Option<(u64, String)> {
@@ -782,17 +931,28 @@ fn find_mapped_dll(maps: &str, needle_lower: &str) -> Option<(u64, String)> {
         if !lower.contains(needle_lower) {
             continue;
         }
-        let mut parts = line.splitn(6, ' ');
-        let range = parts.next()?;
+        let range = line.split_whitespace().next()?;
         let start_hex = range.split('-').next()?;
         let start = u64::from_str_radix(start_hex, 16).ok()?;
-        let path_part = line.split_whitespace().nth(5)?.trim().to_string();
+        // Preserve spaces in Steam folder paths (everything after the 5th column)
+        let path_part = extract_maps_pathname(line)?;
         if best_base.is_none() || start < best_base.unwrap() {
             best_base = Some(start);
-            best_path = Some(path_part);
+            best_path = Some(path_part.to_string());
         }
     }
     Some((best_base?, best_path?))
+}
+
+fn extract_maps_pathname(line: &str) -> Option<&str> {
+    let mut rest = line;
+    for _ in 0..5 {
+        rest = rest.trim_start();
+        let ws = rest.find(char::is_whitespace)?;
+        rest = &rest[ws..];
+    }
+    let trimmed = rest.trim();
+    if trimmed.is_empty() { None } else { Some(trimmed) }
 }
 
 fn parse_first_rip_mov(base_rva: u64, bytes: &[u8], opcode: &[u8]) -> Option<u64> {
@@ -811,38 +971,105 @@ fn parse_first_rip_mov(base_rva: u64, bytes: &[u8], opcode: &[u8]) -> Option<u64
     None
 }
 
-fn parse_il2cpp_assemblies_rvas(base_rva: u64, bytes: &[u8]) -> Option<(u64, u64)> {
-    // 48 8b 05 <end>  48 2b 05 <begin>
-    let end_rva = parse_first_rip_mov(base_rva, bytes, &[0x48, 0x8B, 0x05])?;
-    let begin_rva = parse_first_rip_mov(base_rva, bytes, &[0x48, 0x2B, 0x05])?;
-    Some((end_rva, begin_rva))
+fn parse_il2cpp_assemblies_rvas(pe: &PeImage, dga_rva: u64) -> Option<(u64, u64)> {
+    let bytes = pe.read_rva(dga_rva, 64).ok()?;
+    // Variant A (Unity 2021–2023+): inline `48 8b 05 <end>` + `48 2b 05 <begin>`
+    if let (Some(end_rva), Some(begin_rva)) = (
+        parse_first_rip_mov(dga_rva, bytes, &[0x48, 0x8B, 0x05]),
+        parse_first_rip_mov(dga_rva, bytes, &[0x48, 0x2B, 0x05]),
+    ) {
+        return Some((end_rva, begin_rva));
+    }
+    // Variant B (Unity 2018–2020): `e8 <call GetAllAssemblies>` returning `lea rax, [rip + &s_Assemblies]`
+    for i in 0..bytes.len().saturating_sub(5) {
+        if bytes[i] == 0xE8 {
+            let disp = i32::from_le_bytes(bytes[i + 1..i + 5].try_into().unwrap()) as i64;
+            let callee = (dga_rva as i64) + (i as i64) + 5 + disp;
+            if callee > 0 {
+                let target = pe.follow_jmp(callee as u64);
+                if let Ok(cb) = pe.read_rva(target, 32) {
+                    if let Some(vec_rva) = parse_first_rip_mov(target, cb, &[0x48, 0x8D, 0x05]) {
+                        // std::vector<Il2CppAssembly*>: [0]=begin, [8]=end
+                        return Some((vec_rva + 8, vec_rva));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_il2cpp_image_type_start(bytes: &[u8]) -> Option<(u64, bool)> {
+    // Unity 2018–2020: `8b 49 <off>` -> direct u32 typeStart at image + off
+    if bytes.len() >= 3 && bytes[0] == 0x8B && bytes[1] == 0x49 {
+        return Some((bytes[2] as u64, false));
+    }
+    // Unity 2021–2023+: `48 8b 41 <off>` -> indirect handle pointer at image + off
+    if bytes.len() >= 4 && bytes[0] == 0x48 && bytes[1] == 0x8B && bytes[2] == 0x41 {
+        return Some((bytes[3] as u64, true));
+    }
+    None
+}
+
+fn parse_mov_eax_rcx_disp(bytes: &[u8]) -> Option<u64> {
+    // `8b 41 <u8>`  OR  `8b 81 <u32>`
+    if bytes.len() >= 3 && bytes[0] == 0x8B && bytes[1] == 0x41 {
+        return Some(bytes[2] as u64);
+    }
+    if bytes.len() >= 6 && bytes[0] == 0x8B && bytes[1] == 0x81 {
+        return Some(u32::from_le_bytes(bytes[2..6].try_into().unwrap()) as u64);
+    }
+    None
 }
 
 fn parse_il2cpp_type_table_rva(pe: &PeImage, igc_rva: u64) -> Option<u64> {
     let b1 = pe.read_rva(igc_rva, 72).ok()?;
-    // Follow tail E9 jmp after offset 25 (MetadataCache::GetTypeInfoFromTypeDefinitionIndex)
-    let j1_pos = b1[24..].iter().position(|&b| b == 0xE9).map(|p| p + 24)?;
-    if j1_pos + 5 > b1.len() { return None; }
-    let t1 = ((igc_rva as i64) + (j1_pos as i64) + 5 + i32::from_le_bytes(b1[j1_pos + 1..j1_pos + 5].try_into().unwrap()) as i64) as u64;
-    let b2 = pe.read_rva(t1, 64).ok()?;
-
-    // Either directly has `48 8b 05 <table_rva> 48 8d 34 f8` or jumps once more via E9
-    if let Some(rva) = find_table_load(t1, b2) {
+    if let Some(rva) = find_table_load(igc_rva, b1) {
         return Some(rva);
     }
-    let j2_pos = b2.iter().position(|&b| b == 0xE9)?;
-    if j2_pos + 5 > b2.len() { return None; }
-    let t2 = ((t1 as i64) + (j2_pos as i64) + 5 + i32::from_le_bytes(b2[j2_pos + 1..j2_pos + 5].try_into().unwrap()) as i64) as u64;
-    let b3 = pe.read_rva(t2, 80).ok()?;
-    find_table_load(t2, b3)
+    // Follow any tail E9 jmp (Unity 2018.4 jumps at byte 5; Unity 2022.3 jumps around byte 30)
+    for j1_pos in 0..b1.len().saturating_sub(5) {
+        if b1[j1_pos] != 0xE9 {
+            continue;
+        }
+        let disp = i32::from_le_bytes(b1[j1_pos + 1..j1_pos + 5].try_into().unwrap()) as i64;
+        let t1_i = (igc_rva as i64) + (j1_pos as i64) + 5 + disp;
+        if t1_i <= 0 {
+            continue;
+        }
+        let t1 = pe.follow_jmp(t1_i as u64);
+        let Ok(b2) = pe.read_rva(t1, 128) else { continue };
+        if let Some(rva) = find_table_load(t1, b2) {
+            return Some(rva);
+        }
+        if let Some(j2_pos) = b2.iter().position(|&b| b == 0xE9) {
+            if j2_pos + 5 <= b2.len() {
+                let d2 = i32::from_le_bytes(b2[j2_pos + 1..j2_pos + 5].try_into().unwrap()) as i64;
+                let t2_i = (t1 as i64) + (j2_pos as i64) + 5 + d2;
+                if t2_i > 0 {
+                    let t2 = pe.follow_jmp(t2_i as u64);
+                    if let Ok(b3) = pe.read_rva(t2, 128) {
+                        if let Some(rva) = find_table_load(t2, b3) {
+                            return Some(rva);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn find_table_load(base_rva: u64, bytes: &[u8]) -> Option<u64> {
-    // Pattern: `48 8b 05 <disp32> 48 8d 34 f8` or `48 8b 05 <disp32> 48 8b 04`
+    // Pattern: `48 8b 05 <disp32>` followed by array indexing (`48 8d 34`, `48 8b 04`, `48 8d 04`, `48 83 3c`)
     for i in 0..bytes.len().saturating_sub(10) {
         if bytes[i] == 0x48 && bytes[i + 1] == 0x8B && bytes[i + 2] == 0x05 {
             let next = &bytes[i + 7..i + 10];
-            if next == [0x48, 0x8D, 0x34] || next == [0x48, 0x8B, 0x04] || next == [0x48, 0x8D, 0x04] {
+            if next == [0x48, 0x8D, 0x34]
+                || next == [0x48, 0x8B, 0x04]
+                || next == [0x48, 0x8D, 0x04]
+                || next == [0x48, 0x83, 0x3C]
+            {
                 let disp = i32::from_le_bytes(bytes[i + 3..i + 7].try_into().unwrap()) as i64;
                 let target = (base_rva as i64) + (i as i64) + 7 + disp;
                 if target > 0 {

@@ -87,24 +87,48 @@ pub fn take_unity_snapshot(process_name: &str, label: &str) -> io::Result<UnityS
         "hand", "player", "vr", "weapon", "gun", "equip", "grab", "grip", "pickup",
         "inventory", "manager", "controller", "creature", "rig", "interactor", "avatar",
     ];
+    let root_ban = [
+        "sfx", "audio", "vfx", "decal", "mesh", "light", "popup", "panel", "zone",
+        "tmp_", "tmpro", "steamvr", "enemy", "brain", "spawn", "pool", "save",
+        "destructable", "projectile", "impact", "proxy", "reciever", "receiver",
+        "triggerref", "ui", "data_manager",
+    ];
     let field_kw = [
         "hand", "left", "right", "weapon", "gun", "pistol", "shotgun", "rifle", "uzi", "smg",
         "bow", "pickup", "grab", "grip", "hold", "held", "equip", "item", "ammo", "mag",
         "clip", "bullet", "current", "active", "creature", "handle", "slot", "fire", "type",
-        "infinite",
+        "infinite", "rig", "attach", "interactable", "trigger", "host", "chamber", "auto",
     ];
+
+    // Prioritize Player / RigManager / Hand classes first so they are never crowded out!
+    let mut filtered_classes: Vec<_> = classes
+        .into_iter()
+        .filter(|ci| {
+            if ci.static_fields_ptr < 0x10000 {
+                return false;
+            }
+            let cl = ci.name.to_ascii_lowercase();
+            root_kw.iter().any(|k| cl.contains(k)) && !root_ban.iter().any(|b| cl.contains(b))
+        })
+        .collect();
+    filtered_classes.sort_by_key(|ci| {
+        let cl = ci.name.to_ascii_lowercase();
+        if cl == "rigmanager" || cl == "player" || cl == "hand" || cl.contains("vrhand") {
+            0
+        } else if cl.contains("rig") || cl.contains("hand") || cl.contains("player") {
+            1
+        } else if cl == "gun" || cl.contains("weapon") {
+            2
+        } else {
+            3
+        }
+    });
 
     let mut entries = BTreeMap::new();
     let mut root_count = 0usize;
 
-    for ci in classes {
-        if ci.static_fields_ptr < 0x10000 {
-            continue;
-        }
+    for ci in filtered_classes {
         let cl = ci.name.to_ascii_lowercase();
-        if !root_kw.iter().any(|k| cl.contains(k)) {
-            continue;
-        }
         let Ok(fields) = ur.class_fields(ci.ptr) else { continue };
         for f in fields {
             if !f.is_static || f.is_literal {
@@ -125,19 +149,29 @@ pub fn take_unity_snapshot(process_name: &str, label: &str) -> io::Result<UnityS
                 continue;
             }
 
-            if obj_cls.starts_with("List`") {
-                if let Ok(elems) = ur.read_list_objects(ptr, 8) {
+            let is_collection = obj_cls.starts_with("List`")
+                || obj_cls.starts_with("Dictionary`")
+                || obj_cls.contains("Cache");
+
+            if is_collection {
+                if let Ok(elems) = ur.read_collection_objects(ptr, 8) {
                     if !elems.is_empty() && elems.len() <= 8 {
+                        let treat_as_singleton = elems.len() == 1
+                            && (cl.contains("rigmanager") || cl.contains("player"));
                         root_count += 1;
                         for (idx, elem) in elems.into_iter().enumerate() {
-                            let is_left_hint = detect_is_left_field(&mut ur, elem);
+                            let is_left_hint = if treat_as_singleton {
+                                None
+                            } else {
+                                detect_is_left_field(&mut ur, elem)
+                            };
                             drill_unity_object(
                                 &mut ur,
                                 elem,
                                 &ci.assembly,
                                 &ci.name,
                                 &f.name,
-                                true,
+                                !treat_as_singleton,
                                 idx,
                                 &is_left_hint,
                                 &[],
@@ -225,7 +259,7 @@ fn drill_unity_object(
     field_kw: &[&str],
     out: &mut BTreeMap<String, UnityPropEntry>,
 ) {
-    if obj < 0x10000 || depth > 3 || out.len() > 8000 {
+    if obj < 0x10000 || depth > 3 || out.len() > 25_000 {
         return;
     }
     let Ok(cls) = ur.object_class(obj) else { return };
@@ -242,16 +276,28 @@ fn drill_unity_object(
         if depth == 0 && !field_kw.iter().any(|k| fl.contains(k)) {
             continue;
         }
-        // Skip noisy Unity internal/UI fields
+        // Skip noisy Unity internal/UI/cross-hand fields
         if fl.contains("material")
             || fl.contains("audio")
             || fl.contains("sound")
+            || fl.contains("sfx")
+            || fl.contains("vfx")
             || fl.contains("particle")
             || fl.contains("prefab")
             || fl.contains("animator")
             || fl.contains("collider")
             || fl.contains("transform")
             || fl.contains("rigidbody")
+            || fl.contains("renderer")
+            || fl.contains("curve")
+            || fl.contains("skeleton")
+            || fl.contains("finger")
+            || fl.contains("popup")
+            || fl.contains("otherhand")
+            || fl.contains("othercontroller")
+            || fl == "manager"
+            || fl == "rb"
+            || fl == "joint"
         {
             continue;
         }
@@ -386,11 +432,37 @@ pub fn analyze_unity_snapshots(
                 let mut score = 0;
                 let fl = ae.field_name.to_ascii_lowercase();
                 let cl = class_name.to_ascii_lowercase();
-                if fl.contains("gun") || fl.contains("weapon") || fl.contains("item") || fl.contains("held") || fl.contains("pickup") {
+                if fl.contains("gun")
+                    || fl.contains("weapon")
+                    || fl.contains("item")
+                    || fl.contains("held")
+                    || fl.contains("pickup")
+                    || fl.contains("attached")
+                    || fl.contains("interactable")
+                    || fl.contains("grip")
+                {
                     score += 50;
                 }
-                if cl.contains("gun") || cl.contains("weapon") || cl.contains("pistol") || cl.contains("shotgun") || cl.contains("rifle") || cl.contains("uzi") || cl.contains("item") {
+                if cl.contains("gun")
+                    || cl.contains("weapon")
+                    || cl.contains("pistol")
+                    || cl.contains("shotgun")
+                    || cl.contains("rifle")
+                    || cl.contains("uzi")
+                    || cl.contains("item")
+                    || cl.contains("grip")
+                {
                     score += 60;
+                }
+                // Strongly prefer objects reachable via Left/Right hand chains over random scene props
+                let chain_joined = ae.chain.join(".").to_ascii_lowercase();
+                if chain_joined.contains("hand") {
+                    score += 40;
+                }
+                if ae.root_class.to_ascii_lowercase().contains("rigmanager")
+                    || ae.root_class.to_ascii_lowercase() == "hand"
+                {
+                    score += 30;
                 }
                 if !ae.chain.is_empty() {
                     score += 15;

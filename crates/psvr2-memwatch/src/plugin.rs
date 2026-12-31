@@ -695,7 +695,7 @@ fn resolve_unity_hand_weapons(
     };
 
     if plugin.unity.root_is_list {
-        let Ok(elems) = ur.read_list_objects(root_ptr, 8) else {
+        let Ok(elems) = ur.read_collection_objects(root_ptr, 8) else {
             return (None, None, false);
         };
         if elems.is_empty() {
@@ -721,15 +721,28 @@ fn resolve_unity_hand_weapons(
         let rw = right_hand.and_then(|h| ur.follow_chain(h, &plugin.unity.weapon_chain).ok().flatten());
         (lw, rw, true)
     } else {
+        // If the static root is a 1-element cache/collection (e.g. BONEWORKS RigManager._cache),
+        // unwrap its single live instance automatically!
+        let actual_root = {
+            let rcls = ur.object_class_name(root_ptr).unwrap_or_default();
+            if rcls.starts_with("List`") || rcls.starts_with("Dictionary`") || rcls.contains("Cache") {
+                match ur.read_collection_objects(root_ptr, 2).ok().and_then(|v| v.into_iter().next()) {
+                    Some(first) => first,
+                    None => return (None, None, false),
+                }
+            } else {
+                root_ptr
+            }
+        };
         let lw = if plugin.unity.left_chain.is_empty() {
             None
         } else {
-            ur.follow_chain(root_ptr, &plugin.unity.left_chain).ok().flatten()
+            ur.follow_chain(actual_root, &plugin.unity.left_chain).ok().flatten()
         };
         let rw = if plugin.unity.right_chain.is_empty() {
             None
         } else {
-            ur.follow_chain(root_ptr, &plugin.unity.right_chain).ok().flatten()
+            ur.follow_chain(actual_root, &plugin.unity.right_chain).ok().flatten()
         };
         (lw, rw, true)
     }

@@ -161,6 +161,8 @@ impl ProcMem {
 
 fn find_pid_by_cmdline(needle_lower: &str) -> Option<i32> {
     let entries = fs::read_dir("/proc").ok()?;
+    let mut fallback_pid: Option<i32> = None;
+
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else { continue };
@@ -169,22 +171,35 @@ fn find_pid_by_cmdline(needle_lower: &str) -> Option<i32> {
         if raw.is_empty() {
             continue;
         }
-        let cmdline = String::from_utf8_lossy(&raw).to_ascii_lowercase();
-        // Skip wrapper scripts/shells; match the actual game executable
-        if cmdline.contains(needle_lower)
-            && !cmdline.contains("psvr2-memwatch")
-            && !cmdline.contains("wineboot")
-            && !cmdline.contains("wineserver")
-            && !cmdline.contains("reaper")
-            && !cmdline.contains("pressure-vessel")
+        // Match argv[0] only so Proton's `steam.exe <path/to/Game.exe>` wrapper never matches!
+        let argv0_bytes = raw.split(|&b| b == 0).next().unwrap_or(&raw);
+        let argv0 = String::from_utf8_lossy(argv0_bytes).to_ascii_lowercase();
+        let argv0_base = argv0
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(&argv0);
+
+        if !argv0_base.contains(needle_lower)
+            || argv0_base.contains("steam.exe")
+            || argv0_base.contains("unitycrashhandler")
+            || argv0_base.contains("psvr2-memwatch")
+            || argv0_base.contains("wineboot")
+            || argv0_base.contains("wineserver")
+            || argv0_base.contains("reaper")
+            || argv0_base.contains("pressure-vessel")
         {
-            // Prefer the pid that has the exe mapped (or default PE base 0x140000000)
-            if find_module_base(pid, needle_lower).is_some() || probe_default_pe_base(pid).is_some() {
-                return Some(pid);
-            }
+            continue;
+        }
+
+        // Strongly prefer the PID that actually has the .exe mapped in /proc/<pid>/maps
+        if find_module_base(pid, needle_lower).is_some() {
+            return Some(pid);
+        }
+        if fallback_pid.is_none() && probe_default_pe_base(pid).is_some() {
+            fallback_pid = Some(pid);
         }
     }
-    None
+    fallback_pid
 }
 
 fn probe_default_pe_base(pid: i32) -> Option<(u64, u64)> {
