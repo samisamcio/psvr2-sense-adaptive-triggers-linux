@@ -420,6 +420,7 @@ pub struct HandRecoilState {
     pub last_penetrating: bool,
     pub last_parry: bool,
     pub last_speed: f32,
+    pub last_held_item: u64,
     pub last_pulse_ms: u64,
 }
 
@@ -1300,18 +1301,19 @@ fn evaluate_bs_hand(
             .clamp(0.0, 1.0);
 
         let mut pulse = None;
+        // Single crisp grab-click the instant the bow enters the hand
+        if let Some(it) = item {
+            if st.last_held_item != it && now.saturating_sub(st.last_pulse_ms) >= 100 {
+                pulse = Some(HapticPulse { intensity: 170, duration_ms: 40 });
+                st.last_pulse_ms = now;
+            }
+            st.last_held_item = it;
+        }
         // Crisp bowstring snap recoil when arrow is released!
         if st.last_pull_ratio >= 0.25 && pull < 0.12 && now.saturating_sub(st.last_pulse_ms) >= 120 {
             pulse = Some(HapticPulse {
                 intensity: (185.0 + st.last_pull_ratio * 70.0).clamp(185.0, 255.0) as u8,
                 duration_ms: 80,
-            });
-            st.last_pulse_ms = now;
-        } else if pull >= 0.82 && now.saturating_sub(st.last_pulse_ms) >= 180 {
-            // Subtle full-draw bowstring tension tremor
-            pulse = Some(HapticPulse {
-                intensity: 75,
-                duration_ms: 25,
             });
             st.last_pulse_ms = now;
         }
@@ -1377,142 +1379,156 @@ fn evaluate_bs_hand(
     }
 
     // 2) MAGIC / SPELLS (RagdollHand.caster -> SpellCaster)
-    if let Some(caster) = ur.read_field_ptr(rh, "caster").ok().flatten() {
-        let is_firing = ur.read_field_bool(caster, "isFiring").ok().flatten().unwrap_or(false);
-        let is_spraying = ur.read_field_bool(caster, "isSpraying").ok().flatten().unwrap_or(false);
-        let is_merging = ur.read_field_bool(caster, "isMerging").ok().flatten().unwrap_or(false);
-        let intensity = ur.read_field_f32(caster, "intensity").ok().flatten().unwrap_or(0.0).clamp(0.0, 1.0);
+    // Require a real equipped `spellInstance` AND active firing/charging (never use `caster.intensity`
+    // which defaults to 1.0 even when idle with no spell!).
+    if item.is_none() {
+        if let Some(caster) = ur.read_field_ptr(rh, "caster").ok().flatten() {
+            if let Some(spell_inst) = ur.read_field_ptr(caster, "spellInstance").ok().flatten() {
+                let is_firing = ur.read_field_bool(caster, "isFiring").ok().flatten().unwrap_or(false);
+                let is_spraying = ur.read_field_bool(caster, "isSpraying").ok().flatten().unwrap_or(false);
+                let is_merging = ur.read_field_bool(caster, "isMerging").ok().flatten().unwrap_or(false);
+                let spell_id = ur
+                    .read_field_string(spell_inst, "id")
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let cur_charge = ur
+                    .read_field_f32(spell_inst, "currentCharge")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+                let active = !spell_id.is_empty()
+                    && (is_firing || is_spraying || is_merging || cur_charge > 0.05);
 
-        let spell_inst = ur.read_field_ptr(caster, "spellInstance").ok().flatten();
-        let spell_id = spell_inst
-            .and_then(|si| ur.read_field_string(si, "id").ok().flatten())
-            .unwrap_or_default();
-        let cur_charge = spell_inst
-            .and_then(|si| ur.read_field_f32(si, "currentCharge").ok().flatten())
-            .unwrap_or(0.0)
-            .clamp(0.0, 1.0);
-        let charge = intensity.max(cur_charge);
-        let active = is_firing || is_spraying || is_merging || charge > 0.08;
+                if active {
+                    let charge = cur_charge.max(if is_spraying || is_merging { 0.85 } else { 0.35 });
+                    let sid_l = spell_id.to_ascii_lowercase();
+                    let (prof_key, default_eff) = if is_merging {
+                        (
+                            "spell_merge",
+                            TriggerEffect::Machine {
+                                start_position: 1,
+                                end_position: 9,
+                                amplitude_a: 6,
+                                amplitude_b: 7,
+                                frequency: 42,
+                                period: 4,
+                            },
+                        )
+                    } else if sid_l.contains("light") || sid_l.contains("electr") {
+                        (
+                            "spell_lightning",
+                            TriggerEffect::Vibration {
+                                position: 1,
+                                amplitude: 7,
+                                frequency: 38,
+                            },
+                        )
+                    } else if sid_l.contains("grav") {
+                        (
+                            "spell_gravity",
+                            TriggerEffect::Machine {
+                                start_position: 1,
+                                end_position: 9,
+                                amplitude_a: 4,
+                                amplitude_b: 7,
+                                frequency: 28,
+                                period: 5,
+                            },
+                        )
+                    } else {
+                        (
+                            "spell_fire",
+                            TriggerEffect::SlopeFeedback {
+                                start_position: 1,
+                                end_position: 8,
+                                start_strength: 2,
+                                end_strength: 7,
+                            },
+                        )
+                    };
 
-        if active {
-            let sid_l = spell_id.to_ascii_lowercase();
-            let (prof_key, default_eff) = if is_merging {
-                (
-                    "spell_merge",
-                    TriggerEffect::Machine {
-                        start_position: 1,
-                        end_position: 9,
-                        amplitude_a: 6,
-                        amplitude_b: 7,
-                        frequency: 42,
-                        period: 4,
-                    },
-                )
-            } else if sid_l.contains("light") || sid_l.contains("electr") {
-                (
-                    "spell_lightning",
-                    TriggerEffect::Vibration {
-                        position: 1,
-                        amplitude: 7,
-                        frequency: 38,
-                    },
-                )
-            } else if sid_l.contains("grav") {
-                (
-                    "spell_gravity",
-                    TriggerEffect::Machine {
-                        start_position: 1,
-                        end_position: 9,
-                        amplitude_a: 4,
-                        amplitude_b: 7,
-                        frequency: 28,
-                        period: 5,
-                    },
-                )
-            } else {
-                (
-                    "spell_fire",
-                    TriggerEffect::SlopeFeedback {
-                        start_position: 1,
-                        end_position: 8,
-                        start_strength: 2,
-                        end_strength: 7,
-                    },
-                )
-            };
+                    let (lbl, base_eff) = bs_profile_effect(plugin, prof_key, default_eff);
+                    let dyn_eff = match base_eff {
+                        TriggerEffect::Vibration { position, amplitude, frequency } => TriggerEffect::Vibration {
+                            position,
+                            amplitude: (2 + (((amplitude.saturating_sub(2)) as f32) * charge).round() as u8).clamp(1, 8),
+                            frequency,
+                        },
+                        TriggerEffect::SlopeFeedback { start_position, end_position, start_strength, end_strength } => {
+                            let end_s = (start_strength + (((end_strength.saturating_sub(start_strength)) as f32) * charge).round() as u8).clamp(1, 8);
+                            TriggerEffect::SlopeFeedback {
+                                start_position,
+                                end_position,
+                                start_strength,
+                                end_strength: end_s,
+                            }
+                        }
+                        other => other,
+                    };
 
-            let (lbl, base_eff) = bs_profile_effect(plugin, prof_key, default_eff);
-            // Scale intensity dynamically with live charge!
-            let dyn_eff = match base_eff {
-                TriggerEffect::Vibration { position, amplitude, frequency } => TriggerEffect::Vibration {
-                    position,
-                    amplitude: (2 + (((amplitude.saturating_sub(2)) as f32) * charge).round() as u8).clamp(1, 8),
-                    frequency,
-                },
-                TriggerEffect::SlopeFeedback { start_position, end_position, start_strength, end_strength } => {
-                    let end_s = (start_strength + (((end_strength.saturating_sub(start_strength)) as f32) * charge).round() as u8).clamp(1, 8);
-                    TriggerEffect::SlopeFeedback {
-                        start_position,
-                        end_position,
-                        start_strength,
-                        end_strength: end_s,
+                    // Single clean onset click when starting to charge a spell (no continuous galloping!)
+                    let mut pulse = None;
+                    if !st.last_spell_active && now.saturating_sub(st.last_pulse_ms) >= 120 {
+                        pulse = Some(HapticPulse { intensity: 145, duration_ms: 35 });
+                        st.last_pulse_ms = now;
+                    }
+
+                    st.last_spell_active = true;
+                    st.last_spell_charge = st.last_spell_charge.max(charge);
+                    st.last_spell_id = spell_id.clone();
+                    st.last_held_item = 0;
+
+                    return PluginHandEval {
+                        effect: dyn_eff.clone(),
+                        label: format!(
+                            "{lbl} [{spell_id} {:.0}%] -> {}",
+                            charge * 100.0,
+                            dyn_eff.mode_name()
+                        ),
+                        object_class: spell_id,
+                        recoil_ammo: None,
+                        recoil_ptr: None,
+                        haptic_pulse: pulse,
+                    };
+                } else if st.last_spell_active {
+                    // Spell just cast / thrown -> single strong cast recoil kick!
+                    let was_charge = st.last_spell_charge;
+                    let prev_id = st.last_spell_id.clone();
+                    st.last_spell_active = false;
+                    st.last_spell_charge = 0.0;
+                    if was_charge >= 0.30 && now.saturating_sub(st.last_pulse_ms) >= 100 {
+                        let is_grav = prev_id.to_ascii_lowercase().contains("grav");
+                        let pulse = HapticPulse {
+                            intensity: if is_grav { 255 } else { (175.0 + was_charge * 80.0).clamp(175.0, 255.0) as u8 },
+                            duration_ms: if is_grav { 115 } else { 85 },
+                        };
+                        st.last_pulse_ms = now;
+                        return PluginHandEval {
+                            effect: TriggerEffect::Off,
+                            label: format!("Cast {prev_id} (Recoil!) -> Off"),
+                            object_class: prev_id,
+                            recoil_ammo: None,
+                            recoil_ptr: None,
+                            haptic_pulse: Some(pulse),
+                        };
                     }
                 }
-                other => other,
-            };
-
-            // Continuous electric/merge crackle pulse while spraying/merging
-            let mut pulse = None;
-            if (is_spraying || is_merging) && now.saturating_sub(st.last_pulse_ms) >= 95 {
-                pulse = Some(HapticPulse {
-                    intensity: (130.0 + charge * 110.0).clamp(130.0, 240.0) as u8,
-                    duration_ms: 45,
-                });
-                st.last_pulse_ms = now;
-            }
-
-            st.last_spell_active = true;
-            st.last_spell_charge = st.last_spell_charge.max(charge);
-            st.last_spell_id = spell_id.clone();
-
-            return PluginHandEval {
-                effect: dyn_eff.clone(),
-                label: format!(
-                    "{lbl} [{spell_id} {:.0}%] -> {}",
-                    charge * 100.0,
-                    dyn_eff.mode_name()
-                ),
-                object_class: if spell_id.is_empty() { "Spell".to_string() } else { spell_id },
-                recoil_ammo: None,
-                recoil_ptr: None,
-                haptic_pulse: pulse,
-            };
-        } else if st.last_spell_active {
-            // Spell just cast / thrown -> fire strong cast recoil kick!
-            let was_charge = st.last_spell_charge;
-            let prev_id = st.last_spell_id.clone();
-            st.last_spell_active = false;
-            st.last_spell_charge = 0.0;
-            if was_charge >= 0.30 && now.saturating_sub(st.last_pulse_ms) >= 100 {
-                let is_grav = prev_id.to_ascii_lowercase().contains("grav");
-                let pulse = HapticPulse {
-                    intensity: if is_grav { 255 } else { (175.0 + was_charge * 80.0).clamp(175.0, 255.0) as u8 },
-                    duration_ms: if is_grav { 115 } else { 85 },
-                };
-                st.last_pulse_ms = now;
-                return PluginHandEval {
-                    effect: TriggerEffect::Off,
-                    label: format!("Cast {prev_id} (Recoil!) -> Off"),
-                    object_class: prev_id,
-                    recoil_ammo: None,
-                    recoil_ptr: None,
-                    haptic_pulse: Some(pulse),
-                };
+            } else {
+                st.last_spell_active = false;
+                st.last_spell_charge = 0.0;
             }
         }
+    } else {
+        st.last_spell_active = false;
+        st.last_spell_charge = 0.0;
     }
 
-    // 3) MELEE WEAPONS & SHIELDS (RagdollHand.grabbedHandle.item -> Item)
+    // 3) MELEE WEAPONS, SHIELDS & ITEMS (RagdollHand.grabbedHandle.item -> Item)
+    // No constant adaptive trigger while holding melee items (you hold them with Grip);
+    // instead fire ONE crisp tactile grab-click the instant an item enters your hand,
+    // plus dynamic impact recoil kicks on stab, heavy slash impact, and parry!
     if let Some(it) = item {
         let data = ur.read_field_ptr(it, "data").ok().flatten();
         let item_type = data
@@ -1536,19 +1552,32 @@ fn evaluate_bs_hand(
             .flatten()
             .unwrap_or(0.0);
 
-        // ItemData.Type: 1 = Weapon, 6 = Shield
         let mut pulse = None;
-        if item_type == 1 || item_type == 6 {
-            // Stab / Pierce impact recoil
+
+        // Instant one-shot tactile grab click the exact moment the item enters your hand!
+        if st.last_held_item != it && now.saturating_sub(st.last_pulse_ms) >= 80 {
+            let (grab_i, grab_ms) = if mass >= 2.4 || item_type == 6 {
+                (220u8, 55u64) // Heavy 2H weapon / Shield
+            } else if mass >= 0.9 {
+                (180u8, 42u64) // 1H Sword / Axe / Mace
+            } else {
+                (145u8, 30u64) // Light dagger / prop
+            };
+            pulse = Some(HapticPulse {
+                intensity: grab_i,
+                duration_ms: grab_ms,
+            });
+            st.last_pulse_ms = now;
+        }
+        // ItemData.Type: 1 = Weapon, 6 = Shield — dynamic melee combat impact kicks
+        else if item_type == 1 || item_type == 6 {
             if !st.last_penetrating && is_pen && now.saturating_sub(st.last_pulse_ms) >= 130 {
                 pulse = Some(HapticPulse {
                     intensity: 245,
                     duration_ms: 95,
                 });
                 st.last_pulse_ms = now;
-            }
-            // Sudden high-speed swing impact / clash recoil (velocity drops sharply from >= 4.2 m/s)
-            else if st.last_speed >= 4.2
+            } else if st.last_speed >= 4.2
                 && speed < st.last_speed * 0.48
                 && now.saturating_sub(st.last_pulse_ms) >= 150
             {
@@ -1568,75 +1597,23 @@ fn evaluate_bs_hand(
                 st.last_pulse_ms = now;
             }
         }
+
+        st.last_held_item = it;
         st.last_penetrating = is_pen;
         st.last_parry = parry;
         st.last_speed = speed;
 
-        if item_type == 6 {
-            let (lbl, eff) = bs_profile_effect(
-                plugin,
-                "shield",
-                TriggerEffect::Feedback { position: 3, strength: 5 },
-            );
-            return PluginHandEval {
-                effect: eff.clone(),
-                label: format!("{lbl} [{item_id}] -> {}", eff.mode_name()),
-                object_class: item_id,
-                recoil_ammo: None,
-                recoil_ptr: None,
-                haptic_pulse: pulse,
-            };
-        }
-        if item_type == 1 {
-            let (prof_key, fallback) = if mass >= 2.4 {
-                (
-                    "weapon_heavy",
-                    TriggerEffect::SlopeFeedback {
-                        start_position: 1,
-                        end_position: 8,
-                        start_strength: 2,
-                        end_strength: 7,
-                    },
-                )
-            } else if mass >= 0.9 {
-                (
-                    "weapon_medium",
-                    TriggerEffect::Weapon {
-                        start_position: 2,
-                        end_position: 6,
-                        strength: 5,
-                    },
-                )
-            } else {
-                (
-                    "weapon_light",
-                    TriggerEffect::Weapon {
-                        start_position: 2,
-                        end_position: 4,
-                        strength: 3,
-                    },
-                )
-            };
-            let (lbl, eff) = bs_profile_effect(plugin, prof_key, fallback);
-            return PluginHandEval {
-                effect: eff.clone(),
-                label: format!("{lbl} [{item_id}, {mass:.1}kg] -> {}", eff.mode_name()),
-                object_class: item_id,
-                recoil_ammo: None,
-                recoil_ptr: None,
-                haptic_pulse: pulse,
-            };
-        }
         return PluginHandEval {
             effect: TriggerEffect::Off,
-            label: format!("Prop [{item_id}] -> Off"),
+            label: format!("Holding [{item_id}, {mass:.1}kg] (Grab/Impact Haptics) -> Off"),
             object_class: item_id,
             recoil_ammo: None,
             recoil_ptr: None,
-            haptic_pulse: None,
+            haptic_pulse: pulse,
         };
     }
 
+    st.last_held_item = 0;
     st.last_penetrating = false;
     st.last_parry = false;
     st.last_speed = 0.0;

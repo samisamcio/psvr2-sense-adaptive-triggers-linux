@@ -2,12 +2,12 @@
   "id": "blade_and_sorcery",
   "name": "Blade & Sorcery",
   "type": "unity_memory",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "samisamcio",
   "official": true,
   "singleplayer_only": true,
   "engine": "Unity Mono (ThunderRoad)",
-  "description": "Zero-mod read-only Unity Mono watcher for Blade & Sorcery. Real dynamic Bowstring tension (0x22) + arrow release recoil kick, Fire / Lightning / Gravity / Merge spell triggers & cast recoil, and weight-scaled melee weapon triggers + stab/slash/parry impact haptics!",
+  "description": "Zero-mod read-only Unity Mono watcher for Blade & Sorcery. Real dynamic Bowstring tension (0x22) + arrow snap recoil, Fire / Lightning / Gravity / Merge spell adaptive triggers & cast recoil, plus instant tactile haptic grab-click & melee stab/slash/parry impact kicks (no trigger resistance on regular melee grabs).",
   "process": "BladeAndSorcery.exe",
   "unity": {
     "assembly": "ThunderRoad",
@@ -61,34 +61,6 @@
       "amplitude_b": 7,
       "frequency": 42,
       "period": 4
-    },
-    "weapon_heavy": {
-      "label": "Heavy Weapon (2H)",
-      "mode": "slope_feedback",
-      "start_position": 1,
-      "end_position": 8,
-      "start_strength": 2,
-      "end_strength": 7
-    },
-    "weapon_medium": {
-      "label": "Melee Weapon (1H)",
-      "mode": "weapon",
-      "start_position": 2,
-      "end_position": 6,
-      "strength": 5
-    },
-    "weapon_light": {
-      "label": "Light Dagger",
-      "mode": "weapon",
-      "start_position": 2,
-      "end_position": 4,
-      "strength": 3
-    },
-    "shield": {
-      "label": "Shield Brace",
-      "mode": "feedback",
-      "position": 3,
-      "strength": 5
     }
   },
   "default_profile": {
