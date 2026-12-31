@@ -954,10 +954,11 @@ function renderUe4PluginCard(p, ptraceScope) {
       <span class="meta-pill">Right: <strong>${escapeHtml(p.right_status || '—')}</strong></span>
     </div>
     ${profs ? `<div class="meta-row">${profs}</div>` : ''}
-    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
       <button class="btn ${p.enabled ? 'danger' : 'primary'}" onclick="toggleMemPlugin('${escapeHtml(p.id)}', ${!p.enabled})">
         ${p.enabled ? 'Disable' : 'Enable'} ${escapeHtml(p.name)}
       </button>
+      <button class="btn danger small" onclick="deletePlugin('${escapeHtml(p.id)}', '${escapeHtml(p.name).replace(/'/g, "\\'")}')">Delete Plugin</button>
     </div>
     ${permWarn}
   </div>`;
@@ -1015,6 +1016,7 @@ function renderNativeModCard(p) {
         ${p.install_busy ? 'Installing…' : (p.mod_installed ? 'Reinstall / Update Mod' : 'Auto-Install Mod (One-Click)')}
       </button>
       ${p.mod_installed ? `<button class="btn danger small" ${p.install_busy ? 'disabled' : ''} onclick="uninstallNativeMod('${escapeHtml(p.id)}')">Uninstall Mod</button>` : ''}
+      <button class="btn danger small" ${p.install_busy ? 'disabled' : ''} onclick="deletePlugin('${escapeHtml(p.id)}', '${escapeHtml(p.name).replace(/'/g, "\\'")}')">Delete Plugin</button>
     </div>
     ${installMsg}
     ${p.steam_launch_options ? `<div>
@@ -1149,6 +1151,19 @@ async function toggleMemPlugin(id, enabled) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ id, enabled })
+  });
+  const data = await res.json();
+  if (data.games) renderGamesStatus(data.games);
+}
+
+async function deletePlugin(id, name) {
+  if (!confirm(`Delete plugin "${name}" (${id}.json)?\n\nOfficial plugins can always be restored via "Refresh Plugins from GitHub".`)) {
+    return;
+  }
+  const res = await fetch('/api/v1/games/plugin/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id })
   });
   const data = await res.json();
   if (data.games) renderGamesStatus(data.games);

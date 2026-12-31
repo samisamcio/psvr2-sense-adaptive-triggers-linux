@@ -160,6 +160,57 @@ impl GamesManager {
         Ok(())
     }
 
+    /// Deletes a plugin `.json` file from `~/.config/psvr2-triggers/plugins/` and unloads it.
+    pub fn delete_plugin(&self, plugin_id: &str) -> Result<String, String> {
+        let dir = user_plugins_dir().ok_or_else(|| "HOME not set".to_string())?;
+        let mut removed_file: Option<String> = None;
+
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(fname) = path.file_name().and_then(|n| n.to_str()) else { continue };
+                if fname == "catalog.json" || !is_safe_plugin_filename(fname) {
+                    continue;
+                }
+                let matches_id = GamePlugin::from_file(&path)
+                    .map(|p| p.id() == plugin_id)
+                    .unwrap_or(false)
+                    || fname == format!("{plugin_id}.json");
+                if matches_id {
+                    fs::remove_file(&path)
+                        .map_err(|e| format!("Failed deleting {}: {e}", path.display()))?;
+                    removed_file = Some(fname.to_string());
+                    break;
+                }
+            }
+        }
+
+        let was_enabled = {
+            let mut inner = self.inner.lock().unwrap();
+            let was = inner.enabled_mem_ids.remove(plugin_id);
+            inner.mem_runtime.remove(plugin_id);
+            inner.mod_runtime.remove(plugin_id);
+            save_enabled_plugins_pref(&inner.enabled_mem_ids);
+            was
+        };
+
+        self.reload_local_plugins();
+
+        if was_enabled {
+            let snap = {
+                let mut mgr = self.manager.lock().unwrap();
+                let _ = mgr.reset_all("memwatch");
+                mgr.status_json()
+            };
+            self.ws_hub.broadcast_text(&snap);
+        }
+
+        match removed_file {
+            Some(f) => Ok(format!("Deleted plugin '{plugin_id}' ({f})")),
+            None => Err(format!("Plugin file for '{plugin_id}' not found")),
+        }
+    }
+
     /// Refreshes the plugin catalog directly from GitHub (`plugins/catalog.json` + each plugin file).
     pub fn refresh_from_github(&self) -> Result<String, String> {
         let dir = user_plugins_dir().ok_or_else(|| "HOME not set".to_string())?;
