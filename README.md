@@ -3,15 +3,16 @@
 An open-source, zero-dependency **Rust** daemon, desktop **AppImage** (with built-in **Games Hub**), **Universal OpenXR API Layer**, **Zero-Mod UE4 & Unity (IL2CPP / Mono) Memory Watcher**, and **Modder SDK** for controlling **PlayStation VR2 Sense** adaptive triggers (`054C:0E45` Left, `054C:0E46` Right) directly over Bluetooth HID (`0x31` + CRC-32) on Linux.
 
 ```text
-[ Native Game Mod ]   [ Zero-Mod Memory Watcher ]   [ Universal OpenXR Layer ]
- (e.g. SUPERHOT VR)   (BONEWORKS, STRIDE, Unity/UE4)   (Any OpenXR VR game)
-          │                        │                            │
-          └──────────────► [ PSVR2-Triggers AppImage ] ◄────────┘
+[ Zero-Mod Memory Watcher ]   [ Universal OpenXR Layer ]   [ Custom Modder SDK ]
+(Blade & Sorcery, BONEWORKS,    (Any OpenXR VR game)       (C# / C++ / Python / C)
+ STRIDE, SUPERHOT VR, ...)
+          │                             │                            │
+          └──────────────► [ PSVR2-Triggers AppImage ] ◄─────────────┘
                            (Games Hub + Plugin Wizard)
-                                       │
-                    Bluetooth HID 0x31 @ offset 7 (flag 0x04) + CRC-32
-                                       ▼
-                    [ PSVR2 Sense Left & Right Adaptive Triggers ]
+                                        │
+                     Bluetooth HID 0x31 @ offset 7 + Haptics + CRC-32
+                                        ▼
+                 [ PSVR2 Sense Adaptive Triggers & Dynamic Recoil ]
 ```
 
 ---
@@ -51,8 +52,7 @@ chmod +x PSVR2-Triggers-x86_64.AppImage
 ### Step 3: Open the **Games** tab in the AppImage
 Switch to the **Games** tab to:
 - Click **Refresh Plugins from GitHub** to pull the latest official & community JSON plugins from [`plugins/catalog.json`](plugins/catalog.json) without updating the AppImage!
-- Click **Grant Memory Read Permission (One-Click)** (native desktop password prompt via `pkexec`) to enable zero-mod **Unreal Engine 4** and **Unity (IL2CPP & Mono)** memory plugins like **BONEWORKS**, **STRIDE VR**, and **STRIDE: Fates**.
-- Click **Auto-Install Mod (One-Click)** on native mod plugins like **SUPERHOT VR** (auto-detects your Steam library, installs MelonLoader + portable `.NET 6` + the mod `.dll` automatically!).
+- Click **Grant Memory Read Permission (One-Click)** (native desktop password prompt via `pkexec`) to enable zero-mod **Unreal Engine 4** and **Unity (IL2CPP & Mono)** memory plugins like **Blade & Sorcery**, **BONEWORKS**, **STRIDE VR**, **STRIDE: Fates**, and **SUPERHOT VR** — **no game mods or Steam launch options required!**
 - Click **Edit Plugin** on any memory plugin to customize trigger modes/strengths with 13+ presets & live sliders (**Test Feel (Right)**) or record new weapons in VR with a 5-second countdown + instant hot-reload!
 - Use the built-in **Universal Plugin Creator Wizard (UE4 + Unity)** (pick `.exe` → auto-detect UE4 / Unity IL2CPP / Unity Mono → 3 live snapshots with 5s VR countdown → auto Memory Diff → **Save Locally** or **Publish to GitHub** in one click!) to add new VR games with zero coding!
 - Toggle **Universal OpenXR Smart Mode** for any other OpenXR VR game.
@@ -69,21 +69,21 @@ Want to add a new VR game? Anyone can contribute a JSON plugin via Pull Request 
 | **BONEWORKS** *(Steam / Proton)* | **Official — Unity 2018.4 IL2CPP Plugin** ([`plugins/boneworks.json`](plugins/boneworks.json)) | **None** | Singleplayer only (read-only RAM) | Automatically classifies **every** firearm (Pistols, Heavy Semi-Auto, Assault Rifles 600 RPM, Fast SMGs 750+ RPM) + **dynamic per-shot recoil kick**; Empty / Unchambered = Off; Crates/Melee/Foregrips = Off |
 | **STRIDE VR** *(Steam / Proton)* | **Official — UE 4.27 Plugin** ([`plugins/stride_vr.json`](plugins/stride_vr.json)) | **None** | Singleplayer only (read-only RAM) | Per-hand Pistol (crisp click), Shotgun (heavy stiff break), UZI/SMG (35 Hz full-auto vibration) + **dynamic per-shot recoil kick**, Empty Mag = Off, Parkour/Empty Hand = Off |
 | **STRIDE: Fates** *(Steam / Proton)* | **Official — UE 4.27 Plugin** ([`plugins/stride_fates.json`](plugins/stride_fates.json)) | **None** | Singleplayer only (read-only RAM) | Per-hand Pistol, Shotgun, SMG/UZI + **dynamic per-shot recoil kick**, Empty Mag = Off, Non-firearm items & enemies = Off |
-| **SUPERHOT VR** *(Steam / Proton)* | **Official — Auto-Install MelonLoader Mod** ([`plugins/superhot_vr.json`](plugins/superhot_vr.json), [`mods/SuperhotVR-PSVR2Triggers/`](mods/SuperhotVR-PSVR2Triggers/)) | One-Click Auto-Install (`SuperhotVR_PSVR2Triggers.dll`) | Singleplayer | Per-hand Pistol, Shotgun, Uzi/MG vibration, Crossbow bowstring, Bazooka, Empty Mag = Off, Mindwave pulse, Non-firearm items = Off |
+| **SUPERHOT VR** *(Steam / Proton)* | **Official — Unity 2022.3 IL2CPP Plugin** ([`plugins/superhot_vr.json`](plugins/superhot_vr.json)) | **None** | Singleplayer only (read-only RAM) | Per-hand Pistol, Shotgun, Uzi/MG vibration, Crossbow bowstring, Bazooka + **dynamic per-shot recoil kick**, Empty Mag = Off, Mindwave pulse, Non-firearm items = Off |
 | **Any OpenXR VR Game** | **Experimental — Universal OpenXR Smart Mode** *(AppImage `Games` tab)* | **None** | **Yes (100%)** | Official Khronos OpenXR API layer (`smart`, `haptic_only`, or `always_weapon`) translating trigger/grip/haptics into adaptive triggers |
 
 ---
 
-### 1. Zero-Mod Plugins — BONEWORKS, STRIDE VR, STRIDE: Fates *(UE4 & Unity IL2CPP / Mono)*
+### 1. Zero-Mod Plugins — Blade & Sorcery, BONEWORKS, STRIDE VR, STRIDE: Fates, SUPERHOT VR
 
-The AppImage includes a built-in read-only **Unreal Engine 4** and **Unity (IL2CPP & Mono)** Memory Watcher (`process_vm_readv`) driven by lightweight JSON plugins in [`plugins/`](plugins/) — **no files in the game folder and no DLL injection**.
+The AppImage includes a built-in read-only **Unreal Engine 4** and **Unity (IL2CPP & Mono)** Memory Watcher (`process_vm_readv`) driven by lightweight JSON plugins in [`plugins/`](plugins/) — **zero mods in any game folder, zero DLL injection, and zero Steam launch options**.
 
 1. Open **`PSVR2-Triggers-x86_64.AppImage`** → **Games** tab.
 2. Click **Grant Memory Read Permission (One-Click)** in the top bar (enters your system password once via `pkexec` to set `kernel.yama.ptrace_scope = 0` persistently across reboots — no terminal needed!).
    *(Manual terminal alternative: `echo 'kernel.yama.ptrace_scope = 0' | sudo tee /etc/sysctl.d/10-ptrace-psvr2.conf && sudo sysctl --system`)*
 3. Click **Refresh Plugins from GitHub** to ensure you have the latest plugin definitions.
-4. Click **Enable** on **BONEWORKS**, **STRIDE VR**, or **STRIDE: Fates**, then launch the game from Steam!
-   - The watcher attaches automatically, displays live Left/Right weapon status in the Games tab, and resets both triggers to neutral when you exit.
+4. Click **Enable** on **Blade & Sorcery**, **BONEWORKS**, **STRIDE VR**, **STRIDE: Fates**, or **SUPERHOT VR**, then launch the game from Steam!
+   - The watcher attaches automatically, displays live Left/Right weapon/spell/bow status in the Games tab, fires dynamic recoil/impact haptic kicks on shots & strikes, and resets both triggers to neutral when you exit.
    - In **BONEWORKS**, make sure a round is chambered (rack the slide after inserting a magazine) — an unchambered/empty gun intentionally releases trigger tension (`Off`) until racked!
    - Want to tweak trigger feel or add a new weapon? Click **Edit Plugin** on any card, adjust presets/sliders (click **Test Feel (Right)** to feel it live), and click **Save Changes (Hot-Reload)**.
 
@@ -102,22 +102,7 @@ Uses a bundled Khronos **OpenXR implicit API Layer** ([`openxr-layer/`](openxr-l
 
 ---
 
-### 3. SUPERHOT VR — One-Click Auto-Install Native Mod (MelonLoader IL2CPP)
-
-**Easiest way (One-Click in AppImage):**
-1. Open **`PSVR2-Triggers-x86_64.AppImage`** → **Games** tab → on the **SUPERHOT VR** card click **Auto-Install Mod (One-Click)**.
-   - It automatically locates your Steam library, installs **MelonLoader**, downloads the portable Windows x64 **.NET 6 Runtime** (required under Proton), and installs **`SuperhotVR_PSVR2Triggers.dll`**.
-2. In Steam → **SUPERHOT VR → Properties → Launch Options**, paste:
-   ```text
-   WINEDLLOVERRIDES="winhttp=n,b" %command%
-   ```
-3. Keep the AppImage open and launch **SUPERHOT VR** from Steam!
-
-*(For manual installation, custom trigger settings in `UserData/MelonPreferences.cfg`, or building from source, see [`mods/SuperhotVR-PSVR2Triggers/README.md`](mods/SuperhotVR-PSVR2Triggers/README.md).)*
-
----
-
-### 4. Create & Share Plugins for New Games (Universal Wizard — Zero Code)
+### 3. Create & Share Plugins for New Games (Universal Wizard — Zero Code)
 
 Want to add adaptive triggers to another singleplayer **UE4** or **Unity (IL2CPP / Mono)** VR game?
 1. Open **`PSVR2-Triggers-x86_64.AppImage`** → **Games** tab → **Universal Plugin Creator Wizard (UE4 + Unity)**.

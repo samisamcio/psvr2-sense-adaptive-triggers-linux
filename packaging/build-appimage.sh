@@ -41,10 +41,6 @@ cp -r "$ROOT_DIR/sdk" "$APPDIR/usr/share/psvr2-triggers/"
 cp -r "$ROOT_DIR/plugins" "$APPDIR/usr/share/psvr2-triggers/"
 cp "$ROOT_DIR/include/psvr2_triggers.h" "$APPDIR/usr/share/psvr2-triggers/"
 cp "$ROOT_DIR/packaging/99-psvr2-sense.rules" "$APPDIR/usr/share/psvr2-triggers/"
-if [[ -f "$ROOT_DIR/dist/SuperhotVR_PSVR2Triggers.dll" ]]; then
-  mkdir -p "$APPDIR/usr/share/psvr2-triggers/mods"
-  cp "$ROOT_DIR/dist/SuperhotVR_PSVR2Triggers.dll" "$APPDIR/usr/share/psvr2-triggers/mods/"
-fi
 
 cp "$ROOT_DIR/packaging/psvr2-triggers.desktop" "$APPDIR/psvr2-triggers.desktop"
 cp "$ROOT_DIR/packaging/psvr2-triggers.desktop" "$APPDIR/usr/share/applications/psvr2-triggers.desktop"

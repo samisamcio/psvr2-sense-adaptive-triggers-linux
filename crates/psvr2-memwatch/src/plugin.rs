@@ -959,14 +959,14 @@ pub fn evaluate_unity_plugin_stateful(
     state_l: &mut HandRecoilState,
     state_r: &mut HandRecoilState,
 ) -> (PluginHandEval, PluginHandEval) {
-    if plugin
-        .unity
-        .preset_engine
-        .as_deref()
-        .map(|s| s.eq_ignore_ascii_case("blade_and_sorcery"))
-        .unwrap_or(false)
-    {
-        return evaluate_blade_and_sorcery(ur, plugin, state_l, state_r);
+    match plugin.unity.preset_engine.as_deref() {
+        Some(s) if s.eq_ignore_ascii_case("blade_and_sorcery") => {
+            return evaluate_blade_and_sorcery(ur, plugin, state_l, state_r);
+        }
+        Some(s) if s.eq_ignore_ascii_case("superhot_vr") => {
+            return evaluate_superhot_vr(ur, plugin);
+        }
+        _ => {}
     }
 
     let (left_gun, right_gun, root_found) = resolve_unity_hand_weapons(ur, plugin);
@@ -985,6 +985,217 @@ pub fn evaluate_unity_plugin_stateful(
         evaluate_unity_weapon_obj(ur, plugin, left_gun),
         evaluate_unity_weapon_obj(ur, plugin, right_gun),
     )
+}
+
+fn evaluate_superhot_vr(
+    ur: &mut UnityReader,
+    plugin: &UnityMemoryPlugin,
+) -> (PluginHandEval, PluginHandEval) {
+    let idle = PluginHandEval {
+        effect: TriggerEffect::Off,
+        label: "In menu / loading -> Off".to_string(),
+        object_class: String::new(),
+        recoil_ammo: None,
+        recoil_ptr: None,
+        haptic_pulse: None,
+    };
+
+    // 1. Check Mindwave (dual-hand power) via MindDeathWaveSystem.instance
+    if let Ok(Some(mdw_ci)) = ur.find_class(&plugin.unity.assembly, "MindDeathWaveSystem") {
+        if let Ok(Some(mdw)) = ur.read_static_ptr(&mdw_ci, "instance") {
+            let single = ur.read_field_bool(mdw, "deathWaveActivated").ok().flatten().unwrap_or(false);
+            let dual = ur.read_field_bool(mdw, "dualDeathWaveActivated").ok().flatten().unwrap_or(false);
+            if single || dual {
+                let (lbl, eff) = bs_profile_effect(
+                    plugin,
+                    "mindwave",
+                    TriggerEffect::Machine {
+                        start_position: 1,
+                        end_position: 9,
+                        amplitude_a: 4,
+                        amplitude_b: 7,
+                        frequency: 35,
+                        period: 5,
+                    },
+                );
+                let ev = PluginHandEval {
+                    effect: eff.clone(),
+                    label: format!("{lbl} -> {}", eff.mode_name()),
+                    object_class: "MindDeathWave".to_string(),
+                    recoil_ammo: None,
+                    recoil_ptr: None,
+                    haptic_pulse: None,
+                };
+                return (ev.clone(), ev);
+            }
+        }
+    }
+
+    // 2. Read VRHandController.all (List<VRHandController>)
+    let Ok(Some(hc_ci)) = ur.find_class(&plugin.unity.assembly, &plugin.unity.root_class) else {
+        return (idle.clone(), idle);
+    };
+    let Ok(Some(list_ptr)) = ur.read_static_ptr(&hc_ci, &plugin.unity.root_static_field) else {
+        return (idle.clone(), idle);
+    };
+    let Ok(hands) = ur.read_collection_objects(list_ptr, 8) else {
+        return (idle.clone(), idle);
+    };
+    if hands.is_empty() {
+        return (idle.clone(), idle);
+    }
+
+    let mut left_hand = None;
+    let mut right_hand = None;
+    for (idx, h) in hands.iter().copied().enumerate() {
+        match ur.read_field_i32(h, "HandId").ok().flatten() {
+            Some(0) if left_hand.is_none() => left_hand = Some(h),
+            Some(1) if right_hand.is_none() => right_hand = Some(h),
+            _ => {
+                if idx == 0 && left_hand.is_none() {
+                    left_hand = Some(h);
+                } else if idx == 1 && right_hand.is_none() {
+                    right_hand = Some(h);
+                }
+            }
+        }
+    }
+
+    (
+        evaluate_superhot_hand(ur, plugin, left_hand),
+        evaluate_superhot_hand(ur, plugin, right_hand),
+    )
+}
+
+fn evaluate_superhot_hand(
+    ur: &mut UnityReader,
+    plugin: &UnityMemoryPlugin,
+    hand_opt: Option<u64>,
+) -> PluginHandEval {
+    let empty = PluginHandEval {
+        effect: TriggerEffect::Off,
+        label: "Empty hand -> Off".to_string(),
+        object_class: String::new(),
+        recoil_ammo: None,
+        recoil_ptr: None,
+        haptic_pulse: None,
+    };
+    let Some(hand) = hand_opt else { return empty };
+    let Some(pickup) = ur.read_field_ptr(hand, "CurrentPickup").ok().flatten() else {
+        return empty;
+    };
+
+    // Locate held Gun via PickupProxy.Gun OR PickupProxy.GunPickupObject.{GunScript|Gun}
+    let gun_opt = ur
+        .read_field_ptr(pickup, "Gun")
+        .ok()
+        .flatten()
+        .or_else(|| {
+            let gpo = ur.read_field_ptr(pickup, "GunPickupObject").ok().flatten()?;
+            ur.read_field_ptr(gpo, "GunScript")
+                .ok()
+                .flatten()
+                .or_else(|| ur.read_field_ptr(gpo, "Gun").ok().flatten())
+        });
+
+    let Some(gun) = gun_opt else {
+        let pcls = ur.object_class_name(pickup).unwrap_or_else(|_| "Item".into());
+        return PluginHandEval {
+            effect: TriggerEffect::Off,
+            label: format!("Non-firearm [{pcls}] -> Off"),
+            object_class: pcls,
+            recoil_ammo: None,
+            recoil_ptr: None,
+            haptic_pulse: None,
+        };
+    };
+
+    let gcls = ur.object_class_name(gun).unwrap_or_else(|_| "Gun".into());
+    let gl = gcls.to_ascii_lowercase();
+    let ammo = ur
+        .read_field_i32(gun, "ammoCount")
+        .ok()
+        .flatten()
+        .or_else(|| ur.read_field_i32(gun, "_AmmoCount_k__BackingField").ok().flatten());
+    let infinite = ur
+        .read_field_bool(gun, "InfiniteAmmo")
+        .ok()
+        .flatten()
+        .unwrap_or(false);
+
+    if !infinite {
+        if let Some(a) = ammo {
+            if a <= 0 {
+                return PluginHandEval {
+                    effect: TriggerEffect::Off,
+                    label: format!("EMPTY [{gcls}] (0) -> Off"),
+                    object_class: gcls,
+                    recoil_ammo: Some(a),
+                    recoil_ptr: None,
+                    haptic_pulse: None,
+                };
+            }
+        }
+    }
+
+    let (prof_key, fallback) = if gl.contains("uzi") || gl.contains("machine") {
+        (
+            "uzi",
+            TriggerEffect::Vibration {
+                position: 2,
+                amplitude: 7,
+                frequency: 32,
+            },
+        )
+    } else if gl.contains("shotgun") {
+        (
+            "shotgun",
+            TriggerEffect::Weapon {
+                start_position: 3,
+                end_position: 7,
+                strength: 8,
+            },
+        )
+    } else if gl.contains("crossbow") {
+        (
+            "crossbow",
+            TriggerEffect::Bow {
+                start_position: 1,
+                end_position: 7,
+                strength: 7,
+                snap_force: 7,
+            },
+        )
+    } else if gl.contains("bazooka") {
+        (
+            "bazooka",
+            TriggerEffect::Weapon {
+                start_position: 4,
+                end_position: 8,
+                strength: 8,
+            },
+        )
+    } else {
+        (
+            "pistol",
+            TriggerEffect::Weapon {
+                start_position: 2,
+                end_position: 5,
+                strength: 6,
+            },
+        )
+    };
+
+    let (lbl, eff) = bs_profile_effect(plugin, prof_key, fallback);
+    let ammo_str = ammo.map(|a| format!(" ({a})")).unwrap_or_default();
+    PluginHandEval {
+        effect: eff.clone(),
+        label: format!("{lbl} [{gcls}]{ammo_str} -> {}", eff.mode_name()),
+        object_class: gcls,
+        recoil_ammo: ammo,
+        recoil_ptr: None,
+        haptic_pulse: None,
+    }
 }
 
 fn evaluate_blade_and_sorcery(

@@ -1,19 +1,74 @@
 {
   "id": "superhot_vr",
   "name": "SUPERHOT VR",
-  "type": "native_mod",
-  "version": "0.1.0",
+  "type": "unity_memory",
+  "version": "1.0.0",
   "author": "samisamcio",
   "official": true,
+  "singleplayer_only": true,
   "engine": "Unity 2022.3 IL2CPP",
-  "description": "Official MelonLoader IL2CPP mod with per-hand Pistol, Shotgun, Uzi/MachineGun, Crossbow, Bazooka, Empty Mag = Off, and Mindwave pulse (non-firearm items stay neutral).",
-  "steam_folder": "SUPERHOT VR",
-  "exe_check": "SUPERHOT_VR.exe",
-  "mod_loader": "melonloader_il2cpp_net6",
-  "mod_dll_name": "SuperhotVR_PSVR2Triggers.dll",
-  "mod_dll_url": "https://github.com/samisamcio/psvr2-sense-adaptive-triggers-linux/releases/latest/download/SuperhotVR_PSVR2Triggers.dll",
-  "melonloader_url": "https://github.com/LavaGang/MelonLoader/releases/latest/download/MelonLoader.x64.zip",
-  "dotnet6_url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/6.0.36/dotnet-runtime-6.0.36-win-x64.zip",
-  "steam_launch_options": "WINEDLLOVERRIDES=\"winhttp=n,b\" %command%",
-  "config_hint": "UserData/MelonPreferences.cfg -> [PSVR2_Triggers]"
+  "description": "Zero-mod read-only Unity IL2CPP watcher for SUPERHOT VR — no MelonLoader or Steam launch options needed! Per-hand Pistol, Shotgun, Uzi/MachineGun, Crossbow, Bazooka, Mindwave pulse, Empty Mag = Off, Non-firearm items = Off, plus dynamic per-shot recoil kicks!",
+  "process": "SUPERHOT_VR.exe",
+  "unity": {
+    "assembly": "Assembly-CSharp",
+    "root_class": "VRHandController",
+    "root_static_field": "all",
+    "root_is_list": true,
+    "weapon_chain": ["CurrentPickup", "Gun"],
+    "ammo_field": "ammoCount",
+    "infinite_ammo_field": "InfiniteAmmo",
+    "preset_engine": "superhot_vr"
+  },
+  "profiles": {
+    "pistol": {
+      "label": "Pistol",
+      "mode": "weapon",
+      "start_position": 2,
+      "end_position": 5,
+      "strength": 6
+    },
+    "shotgun": {
+      "label": "Shotgun",
+      "mode": "weapon",
+      "start_position": 3,
+      "end_position": 7,
+      "strength": 8
+    },
+    "uzi": {
+      "label": "Uzi / MachineGun",
+      "mode": "vibration",
+      "position": 2,
+      "amplitude": 7,
+      "frequency": 32
+    },
+    "crossbow": {
+      "label": "Crossbow",
+      "mode": "bow",
+      "start_position": 1,
+      "end_position": 7,
+      "strength": 7,
+      "snap_force": 7
+    },
+    "bazooka": {
+      "label": "Bazooka",
+      "mode": "weapon",
+      "start_position": 4,
+      "end_position": 8,
+      "strength": 8
+    },
+    "mindwave": {
+      "label": "Mindwave",
+      "mode": "machine",
+      "start_position": 1,
+      "end_position": 9,
+      "amplitude_a": 4,
+      "amplitude_b": 7,
+      "frequency": 35,
+      "period": 5
+    }
+  },
+  "default_profile": {
+    "label": "Other",
+    "mode": "off"
+  }
 }
