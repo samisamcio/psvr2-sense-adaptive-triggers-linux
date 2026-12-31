@@ -1,0 +1,8 @@
+[package]
+name = "psvr2-memwatch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+psvr2-core = { path = "../psvr2-core" }

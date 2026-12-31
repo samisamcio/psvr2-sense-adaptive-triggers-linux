@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use psvr2_core::json::{self, escape_json_str};
 use psvr2_core::{ControllerManager, Hand, TriggerEffect};
 
+use crate::games::GamesManager;
 use crate::ws::{
     compute_accept_key, encode_pong_frame, encode_text_frame, read_frame, WsHub, WsMessage,
 };
@@ -18,6 +19,7 @@ pub fn run_http_server(
     bind_addr: &str,
     manager: Arc<Mutex<ControllerManager>>,
     ws_hub: WsHub,
+    games_mgr: Arc<GamesManager>,
 ) -> std::io::Result<()> {
     let listener = TcpListener::bind(bind_addr)?;
     eprintln!("[api] Listening on http://{bind_addr} (Web UI + REST API + WebSocket /ws)");
@@ -28,8 +30,9 @@ pub fn run_http_server(
         };
         let mgr = Arc::clone(&manager);
         let hub = ws_hub.clone();
+        let gm = Arc::clone(&games_mgr);
         std::thread::spawn(move || {
-            handle_connection(stream, mgr, hub);
+            handle_connection(stream, mgr, hub, gm);
         });
     }
     Ok(())
@@ -39,6 +42,7 @@ fn handle_connection(
     mut stream: TcpStream,
     manager: Arc<Mutex<ControllerManager>>,
     ws_hub: WsHub,
+    games_mgr: Arc<GamesManager>,
 ) {
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
@@ -105,7 +109,7 @@ fn handle_connection(
     }
     let body = String::from_utf8_lossy(&body_bytes);
 
-    route_http(&mut stream, method, path, &body, &manager, &ws_hub);
+    route_http(&mut stream, method, path, &body, &manager, &ws_hub, &games_mgr);
 }
 
 fn route_http(
@@ -115,6 +119,7 @@ fn route_http(
     body: &str,
     manager: &Arc<Mutex<ControllerManager>>,
     ws_hub: &WsHub,
+    games_mgr: &Arc<GamesManager>,
 ) {
     match (method, path) {
         ("GET", "/") | ("GET", "/index.html") => {
@@ -123,6 +128,47 @@ fn route_http(
         ("GET", "/api/v1/status") | ("GET", "/api/status") => {
             let snapshot = manager.lock().unwrap().status_json();
             send_json(stream, 200, &snapshot);
+        }
+        ("GET", "/api/v1/games/status") => {
+            let status = games_mgr.status_json();
+            send_json(stream, 200, &status);
+        }
+        ("POST", "/api/v1/games/stride") => {
+            let enabled = json::parse(body)
+                .ok()
+                .and_then(|v| v.get_ci("enabled").and_then(|b| b.as_bool()))
+                .unwrap_or(false);
+            games_mgr.set_stride_enabled(enabled);
+            let status = games_mgr.status_json();
+            send_json(stream, 200, &format!(r#"{{"ok":true,"games":{status}}}"#));
+        }
+        ("POST", "/api/v1/games/openxr") => {
+            let parsed = json::parse(body).ok();
+            let enabled = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("enabled").and_then(|b| b.as_bool()))
+                .unwrap_or(false);
+            let mode = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("mode").and_then(|m| m.as_str()).map(String::from));
+            match games_mgr.set_openxr(enabled, mode.as_deref()) {
+                Ok(()) => {
+                    let status = games_mgr.status_json();
+                    send_json(stream, 200, &format!(r#"{{"ok":true,"games":{status}}}"#));
+                }
+                Err(e) => {
+                    games_mgr.record_openxr_error(e.clone());
+                    let status = games_mgr.status_json();
+                    send_json(
+                        stream,
+                        500,
+                        &format!(
+                            r#"{{"ok":false,"error":{},"games":{status}}}"#,
+                            escape_json_str(&e)
+                        ),
+                    );
+                }
+            }
         }
         ("GET", "/api/v1/presets") => {
             let presets = r#"{"presets":["off","pistol","shotgun","rifle_auto","bow","chainsaw","heavy_resistance","soft_wall"]}"#;

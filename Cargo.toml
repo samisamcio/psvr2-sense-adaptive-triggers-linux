@@ -5,6 +5,7 @@ members = [
     "crates/psvr2-daemon",
     "crates/psvr2-capi",
     "crates/psvr2-ctl",
+    "crates/psvr2-memwatch",
 ]
 
 [workspace.package]

@@ -6,7 +6,7 @@ DIST_DIR="$ROOT_DIR/dist"
 APPDIR="$DIST_DIR/PSVR2-Triggers.AppDir"
 OUT_APPIMAGE="$DIST_DIR/PSVR2-Triggers-x86_64.AppImage"
 
-echo "==> 1. Building Rust release binaries (psvr2-triggersd, psvr2-ctl, libpsvr2_triggers.so)..."
+echo "==> 1. Building Rust release binaries (psvr2-triggersd, psvr2-ctl, psvr2-memwatch, libpsvr2_triggers.so)..."
 cd "$ROOT_DIR"
 cargo build --release
 
@@ -17,6 +17,14 @@ gcc -O2 -Wall -Wextra \
   -o "$ROOT_DIR/target/release/psvr2-triggers-gui" \
   $(pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1)
 
+if [[ -f /usr/include/openxr/openxr.h ]]; then
+  echo "==> 2b. Building universal OpenXR API Layer (libXrApiLayer_psvr2_triggers.so)..."
+  gcc -O2 -Wall -Wextra -shared -fPIC -fvisibility=hidden \
+    "$ROOT_DIR/openxr-layer/psvr2_openxr_layer.c" \
+    -o "$ROOT_DIR/target/release/libXrApiLayer_psvr2_triggers.so" \
+    -lpthread -lm
+fi
+
 echo "==> 3. Assembling AppDir at $APPDIR..."
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/psvr2-triggers"
@@ -24,7 +32,11 @@ mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/applications" "$
 cp "$ROOT_DIR/target/release/psvr2-triggersd" "$APPDIR/usr/bin/"
 cp "$ROOT_DIR/target/release/psvr2-triggers-gui" "$APPDIR/usr/bin/"
 cp "$ROOT_DIR/target/release/psvr2-ctl" "$APPDIR/usr/bin/"
+cp "$ROOT_DIR/target/release/psvr2-memwatch" "$APPDIR/usr/bin/"
 cp "$ROOT_DIR/target/release/libpsvr2_triggers.so" "$APPDIR/usr/lib/"
+if [[ -f "$ROOT_DIR/target/release/libXrApiLayer_psvr2_triggers.so" ]]; then
+  cp "$ROOT_DIR/target/release/libXrApiLayer_psvr2_triggers.so" "$APPDIR/usr/lib/"
+fi
 cp -r "$ROOT_DIR/sdk" "$APPDIR/usr/share/psvr2-triggers/"
 cp "$ROOT_DIR/include/psvr2_triggers.h" "$APPDIR/usr/share/psvr2-triggers/"
 cp "$ROOT_DIR/packaging/99-psvr2-sense.rules" "$APPDIR/usr/share/psvr2-triggers/"
@@ -50,6 +62,9 @@ if [[ "${1:-}" == "--daemon" ]]; then
 elif [[ "${1:-}" == "--ctl" ]]; then
   shift
   exec "$HERE/usr/bin/psvr2-ctl" "$@"
+elif [[ "${1:-}" == "--memwatch" ]]; then
+  shift
+  exec "$HERE/usr/bin/psvr2-memwatch" "$@"
 else
   exec "$HERE/usr/bin/psvr2-triggers-gui" "$@"
 fi

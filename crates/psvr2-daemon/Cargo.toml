@@ -3,7 +3,7 @@ name = "psvr2-daemon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "PSVR2 Sense adaptive triggers daemon with REST/WebSocket API, DSX UDP compatibility, and Web UI test panel"
+description = "PSVR2 Sense adaptive triggers daemon with REST/WebSocket/UDP API, built-in Games Hub, and Web UI"
 
 [[bin]]
 name = "psvr2-triggersd"
@@ -11,3 +11,4 @@ path = "src/main.rs"
 
 [dependencies]
 psvr2-core = { path = "../psvr2-core" }
+psvr2-memwatch = { path = "../psvr2-memwatch" }

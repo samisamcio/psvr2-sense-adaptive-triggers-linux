@@ -149,6 +149,44 @@
   .switch-row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-size: 13px; }
   .switch-row label { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
   .code-inline { font-family: var(--mono); background: #0d1320; padding: 2px 6px; border-radius: 5px; font-size: 12px; color: #93c5fd; }
+
+  .nav-tabs {
+    display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+    background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 6px; width: fit-content;
+  }
+  .nav-tab {
+    background: transparent; border: 1px solid transparent; color: var(--muted);
+    padding: 8px 16px; border-radius: 8px; cursor: pointer; font-size: 13.5px; font-weight: 700;
+    display: inline-flex; align-items: center; gap: 8px; transition: all .15s ease;
+  }
+  .nav-tab:hover { color: var(--text); background: var(--panel2); }
+  .nav-tab.active {
+    background: linear-gradient(135deg, rgba(59,130,246,0.22), rgba(6,182,212,0.18));
+    border-color: rgba(59,130,246,0.55); color: #fff;
+  }
+  .tab-panel { display: none; gap: 16px; }
+  .tab-panel.active { display: grid; }
+
+  .cmd-box {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    background: #090d16; border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; font-family: var(--mono); font-size: 11.5px; color: #93c5fd;
+    overflow-x: auto;
+  }
+  .cmd-box code { white-space: pre-wrap; word-break: break-all; }
+  .info-box {
+    background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.3);
+    color: #cbd5e1; padding: 10px 12px; border-radius: 8px; font-size: 12.5px; line-height: 1.5;
+  }
+  .steps-list { margin: 4px 0 0 18px; padding: 0; font-size: 12.5px; color: #cbd5e1; line-height: 1.65; }
+  .btn.success { background: rgba(34, 197, 94, 0.16); border-color: rgba(34, 197, 94, 0.5); color: #86efac; }
+  .btn.success:hover { background: rgba(34, 197, 94, 0.28); }
+  .pill-tag {
+    display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    background: rgba(6,182,212,0.14); border: 1px solid rgba(6,182,212,0.4); color: #67e8f9;
+  }
+  .pill-tag.exp { background: rgba(245,158,11,0.14); border-color: rgba(245,158,11,0.45); color: #fde68a; }
 </style>
 </head>
 <body>
@@ -171,6 +209,17 @@
 
 <main>
   <div id="hwWarning" class="warn-banner" style="display:none;"></div>
+
+  <!-- Navigation Tabs -->
+  <nav class="nav-tabs" aria-label="Main sections">
+    <button id="tabBtnControls" class="nav-tab active" onclick="switchTab('controls')">Controls &amp; Diagnostics</button>
+    <button id="tabBtnGames" class="nav-tab" onclick="switchTab('games')">
+      Games <span id="gamesNavDot" class="dot" style="display:none;"></span>
+    </button>
+  </nav>
+
+  <!-- TAB 1: CONTROLS & DIAGNOSTICS -->
+  <div id="tab-controls" class="tab-panel active">
 
   <!-- Quick Presets -->
   <section class="card">
@@ -255,6 +304,112 @@
     </div>
     <div class="log-box" id="eventLog"></div>
   </section>
+  </div><!-- /tab-controls -->
+
+  <!-- TAB 2: GAMES HUB -->
+  <div id="tab-games" class="tab-panel">
+    <section class="grid-2">
+      <!-- STRIDE VR: Zero-Mod Built-in Memory Watcher -->
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">STRIDE VR <span class="pill-tag">Official • Zero-Mod Watcher</span></div>
+          <span id="strideBadge" class="badge"><span class="dot"></span>Disabled</span>
+        </div>
+        <div class="subtitle" style="line-height:1.5;">
+          Reads STRIDE VR's live Unreal Engine 4.27 weapon &amp; ammo state directly from RAM (<span class="code-inline">process_vm_readv</span>, read-only) — <strong>no game mods or DLL injection required</strong>. Singleplayer only.
+        </div>
+
+        <div class="meta-row">
+          <span class="meta-pill" id="strideStatePill">Status: Disabled</span>
+          <span class="meta-pill" id="stridePtracePill">ptrace_scope: ?</span>
+        </div>
+        <div class="meta-row">
+          <span class="meta-pill">Left: <strong id="strideLeftState">—</strong></span>
+          <span class="meta-pill">Right: <strong id="strideRightState">—</strong></span>
+        </div>
+
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button id="strideToggleBtn" class="btn primary" onclick="toggleStride()">Enable STRIDE VR Watcher</button>
+          <button class="btn small" onclick="refreshGamesStatus()">Refresh Status</button>
+        </div>
+
+        <div id="stridePermWarn" class="warn-banner" style="display:none; font-size:12.5px;"></div>
+
+        <div class="info-box">
+          <strong>Weapon Profiles (automatic per hand):</strong>
+          <ul class="steps-list">
+            <li><strong>Pistol:</strong> light crisp trigger break (<span class="code-inline">2..4, strength 3</span>)</li>
+            <li><strong>Shotgun:</strong> heavy long-travel stiff break (<span class="code-inline">2..8, strength 8</span>)</li>
+            <li><strong>UZI / SMG:</strong> rapid full-auto vibration (<span class="code-inline">35 Hz, amp 7</span>)</li>
+            <li><strong>Empty magazine / Parkour / Empty hand:</strong> instant <span class="code-inline">Off</span></li>
+          </ul>
+        </div>
+
+        <div>
+          <div class="subtitle" style="margin-bottom:6px;"><strong>One-time Linux setup for AppImage</strong> (allows read-only RAM reading without root):</div>
+          <div class="cmd-box">
+            <code id="cmdPtracePersist">echo 'kernel.yama.ptrace_scope = 0' | sudo tee /etc/sysctl.d/10-ptrace-psvr2.conf &amp;&amp; sudo sysctl --system</code>
+            <button class="btn small" onclick="copyText('cmdPtracePersist', this)">Copy</button>
+          </div>
+          <div class="subtitle" style="margin-top:6px;">Or temporary (until reboot): <span class="code-inline">sudo sysctl -w kernel.yama.ptrace_scope=0</span></div>
+        </div>
+      </div>
+
+      <!-- Universal OpenXR Smart Mode -->
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">Universal OpenXR Smart Mode <span class="pill-tag exp">Experimental • Any OpenXR Game</span></div>
+          <span id="openxrBadge" class="badge"><span class="dot"></span>Disabled</span>
+        </div>
+        <div class="subtitle" style="line-height:1.5;">
+          Official Khronos OpenXR implicit API layer (<span class="code-inline">XR_APILAYER_PSVR2_triggers</span>). Works across <strong>any OpenXR game</strong> (native Linux &amp; Proton/Monado/SteamVR) with <strong>zero game mods and 100% Anti-Cheat safety</strong>.
+        </div>
+
+        <div class="field" style="grid-template-columns: 110px 1fr;">
+          <label for="openxrModeSelect">Layer Mode</label>
+          <select id="openxrModeSelect" onchange="onOpenxrModeChange()">
+            <option value="smart">Smart (auto-arm firearm on shot + full-auto vibration)</option>
+            <option value="haptic_only">Haptic Only (translate OpenXR rumble into trigger vibration)</option>
+            <option value="always_weapon">Always Weapon (permanent crisp trigger break)</option>
+          </select>
+        </div>
+
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <button id="openxrToggleBtn" class="btn primary" onclick="toggleOpenxr()">Enable OpenXR Smart Mode</button>
+          <button class="btn small" onclick="refreshGamesStatus()">Refresh Status</button>
+        </div>
+
+        <div id="openxrErrBox" class="error-box" style="display:none;"></div>
+
+        <div class="info-box">
+          <strong>How to use &amp; limitations:</strong>
+          <ul class="steps-list">
+            <li>Click <strong>Enable</strong> above, then launch (or restart) any OpenXR VR game.</li>
+            <li>Because OpenXR does not expose weapon names, <em>Smart</em> mode uses trigger + grip + haptic heuristics — strong non-weapon haptics (e.g. climbing/parkour) may briefly arm a trigger.</li>
+            <li>Automatically skips <span class="code-inline">SUPERHOT VR</span> and <span class="code-inline">StrideClient</span> so it never conflicts with dedicated game integrations.</li>
+            <li>To disable for one specific Steam game, add to Launch Options: <span class="code-inline">DISABLE_PSVR2_TRIGGERS_LAYER=1 %command%</span></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Native Game Mods -->
+    <section class="card">
+      <div class="card-head">
+        <div class="card-title">SUPERHOT VR <span class="pill-tag">Official • Native MelonLoader Mod</span></div>
+        <span class="badge hw-ok"><span class="dot ok"></span>UDP API Ready (:8766)</span>
+      </div>
+      <div class="subtitle" style="line-height:1.5;">
+        Dedicated IL2CPP mod (<span class="code-inline">SuperhotVR_PSVR2Triggers.dll</span>) with exact per-hand weapon detection (Pistol, Shotgun, Uzi, Crossbow, Bazooka, Empty Mag = Off, Mindwave dual-hand pulse, non-firearm items = Off). Just keep this AppImage open while playing!
+      </div>
+      <ol class="steps-list">
+        <li>Install <strong>MelonLoader.x64.zip</strong> into <span class="code-inline">~/.local/share/Steam/steamapps/common/SUPERHOT VR/</span>.</li>
+        <li>Extract Microsoft's portable Windows x64 <strong>.NET 6.0 Runtime</strong> (<span class="code-inline">dotnet-runtime-6.0.36-win-x64.zip</span>) into <span class="code-inline">SUPERHOT VR/MelonLoader/Dependencies/dotnet/</span>.</li>
+        <li>Set Steam Launch Options for SUPERHOT VR to: <span class="code-inline">WINEDLLOVERRIDES="winhttp=n,b" %command%</span></li>
+        <li>Download <span class="code-inline">SuperhotVR_PSVR2Triggers.dll</span> from GitHub Releases and drop it into <span class="code-inline">SUPERHOT VR/Mods/</span>.</li>
+      </ol>
+    </section>
+  </div><!-- /tab-games -->
 </main>
 
 <script>
@@ -675,6 +830,149 @@ renderControllerCard('left');
 renderControllerCard('right');
 fetch('/api/v1/status').then(r => r.json()).then(applyServerStatus).catch(() => {});
 connectWs();
+
+// ---------------- Games Hub ----------------
+let gamesState = { openxr: { enabled: false, mode: 'smart' }, stride: { enabled: false } };
+let currentTab = 'controls';
+
+function switchTab(tab) {
+  currentTab = tab;
+  document.getElementById('tab-controls').classList.toggle('active', tab === 'controls');
+  document.getElementById('tab-games').classList.toggle('active', tab === 'games');
+  document.getElementById('tabBtnControls').classList.toggle('active', tab === 'controls');
+  document.getElementById('tabBtnGames').classList.toggle('active', tab === 'games');
+  if (tab === 'games') refreshGamesStatus();
+}
+
+function copyText(elId, btn) {
+  const txt = document.getElementById(elId).textContent;
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(txt).then(() => {
+      const old = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => { btn.textContent = old; }, 1200);
+    }).catch(() => {});
+  }
+}
+
+function renderGamesStatus(g) {
+  if (!g) return;
+  gamesState = g;
+
+  const navDot = document.getElementById('gamesNavDot');
+  const anyActive = (g.stride && g.stride.enabled) || (g.openxr && g.openxr.enabled);
+  navDot.style.display = anyActive ? 'inline-block' : 'none';
+  navDot.className = 'dot ' + (anyActive ? 'ok' : '');
+
+  // STRIDE VR card
+  const s = g.stride || {};
+  const sBadge = document.getElementById('strideBadge');
+  const sBtn = document.getElementById('strideToggleBtn');
+  if (s.attached) {
+    sBadge.className = 'badge hw-ok';
+    sBadge.innerHTML = `<span class="dot ok"></span>Active (PID ${Number(s.pid) || 0})`;
+  } else if (s.permission_error) {
+    sBadge.className = 'badge hw-err';
+    sBadge.innerHTML = `<span class="dot err"></span>Permission Needed`;
+  } else if (s.enabled) {
+    sBadge.className = 'badge';
+    sBadge.innerHTML = `<span class="dot ok"></span>Watching`;
+  } else {
+    sBadge.className = 'badge';
+    sBadge.innerHTML = `<span class="dot"></span>Disabled`;
+  }
+  sBtn.textContent = s.enabled ? 'Disable STRIDE VR Watcher' : 'Enable STRIDE VR Watcher';
+  sBtn.className = s.enabled ? 'btn danger' : 'btn primary';
+  document.getElementById('strideStatePill').textContent = 'Status: ' + (s.state_text || 'Disabled');
+  document.getElementById('stridePtracePill').textContent = 'ptrace_scope: ' + (s.ptrace_scope ?? '?');
+  document.getElementById('strideLeftState').textContent = s.left_status || '—';
+  document.getElementById('strideRightState').textContent = s.right_status || '—';
+
+  const permWarn = document.getElementById('stridePermWarn');
+  if (s.enabled && (s.permission_error || (typeof s.ptrace_scope === 'number' && s.ptrace_scope > 0 && !s.attached))) {
+    permWarn.style.display = 'block';
+    permWarn.innerHTML = s.permission_error
+      ? '<strong>Permission denied reading STRIDE RAM (EPERM).</strong> Run the one-time <span class="code-inline">ptrace_scope = 0</span> command below — the watcher will connect automatically within 2 seconds.'
+      : '<strong>Note:</strong> Your kernel currently has <span class="code-inline">ptrace_scope = ' + Number(s.ptrace_scope) + '</span>. Run the one-time setup command below so the AppImage can read STRIDE VR memory.';
+  } else {
+    permWarn.style.display = 'none';
+  }
+
+  // OpenXR Smart Mode card
+  const o = g.openxr || {};
+  const oBadge = document.getElementById('openxrBadge');
+  const oBtn = document.getElementById('openxrToggleBtn');
+  if (o.enabled) {
+    oBadge.className = 'badge hw-ok';
+    oBadge.innerHTML = `<span class="dot ok"></span>Enabled (${escapeHtml(o.mode || 'smart')})`;
+  } else {
+    oBadge.className = 'badge';
+    oBadge.innerHTML = `<span class="dot"></span>Disabled`;
+  }
+  oBtn.textContent = o.enabled ? 'Disable OpenXR Smart Mode' : 'Enable OpenXR Smart Mode';
+  oBtn.className = o.enabled ? 'btn danger' : 'btn primary';
+  const sel = document.getElementById('openxrModeSelect');
+  if (o.mode && ['smart', 'haptic_only', 'always_weapon'].includes(o.mode)) {
+    sel.value = o.mode;
+  }
+  const errBox = document.getElementById('openxrErrBox');
+  if (o.last_error) {
+    errBox.style.display = 'block';
+    errBox.textContent = o.last_error;
+  } else {
+    errBox.style.display = 'none';
+  }
+}
+
+async function refreshGamesStatus() {
+  try {
+    const res = await fetch('/api/v1/games/status');
+    const data = await res.json();
+    renderGamesStatus(data);
+  } catch (_) {}
+}
+
+async function toggleStride() {
+  const next = !(gamesState.stride && gamesState.stride.enabled);
+  const res = await fetch('/api/v1/games/stride', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: next })
+  });
+  const data = await res.json();
+  if (data.games) renderGamesStatus(data.games);
+}
+
+async function toggleOpenxr() {
+  const next = !(gamesState.openxr && gamesState.openxr.enabled);
+  const mode = document.getElementById('openxrModeSelect').value;
+  const res = await fetch('/api/v1/games/openxr', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: next, mode })
+  });
+  const data = await res.json();
+  if (data.games) renderGamesStatus(data.games);
+}
+
+async function onOpenxrModeChange() {
+  const enabled = !!(gamesState.openxr && gamesState.openxr.enabled);
+  const mode = document.getElementById('openxrModeSelect').value;
+  const res = await fetch('/api/v1/games/openxr', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled, mode })
+  });
+  const data = await res.json();
+  if (data.games) renderGamesStatus(data.games);
+}
+
+refreshGamesStatus();
+setInterval(() => {
+  if (currentTab === 'games' || (gamesState.stride && gamesState.stride.enabled)) {
+    refreshGamesStatus();
+  }
+}, 1500);
 </script>
 </body>
 </html>

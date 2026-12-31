@@ -1,17 +1,17 @@
 # PSVR2 Sense Adaptive Triggers API for Linux
 
-An open-source, zero-dependency **Rust** daemon, desktop **AppImage**, and **Modder SDK** for controlling **PlayStation VR2 Sense** adaptive triggers (`054C:0E45` Left, `054C:0E46` Right) directly over Bluetooth HID (`0x31` + CRC-32) on Linux.
+An open-source, zero-dependency **Rust** daemon, desktop **AppImage** (with built-in **Games Hub**), **Universal OpenXR API Layer**, **Zero-Mod UE4 Memory Watcher**, and **Modder SDK** for controlling **PlayStation VR2 Sense** adaptive triggers (`054C:0E45` Left, `054C:0E46` Right) directly over Bluetooth HID (`0x31` + CRC-32) on Linux.
 
 ```text
-[ VR Game or Mod (Native Linux or Windows via Proton) ]
-                         │
-            UDP JSON (127.0.0.1:8766, <0.1 ms)
-                         ▼
-        [ PSVR2-Triggers AppImage / Daemon ]
-                         │
-      Bluetooth HID 0x31 @ offset 7 (flag 0x04) + CRC-32
-                         ▼
-      [ PSVR2 Sense Left & Right Adaptive Triggers ]
+[ Native Game Mod ]   [ Built-in Memory Watcher ]   [ Universal OpenXR Layer ]
+ (e.g. SUPERHOT VR)        (e.g. STRIDE VR)           (Any OpenXR VR game)
+          │                        │                            │
+          └──────────────► [ PSVR2-Triggers AppImage ] ◄────────┘
+                              (Games Hub + Daemon)
+                                       │
+                    Bluetooth HID 0x31 @ offset 7 (flag 0x04) + CRC-32
+                                       ▼
+                    [ PSVR2 Sense Left & Right Adaptive Triggers ]
 ```
 
 ---
@@ -20,14 +20,12 @@ An open-source, zero-dependency **Rust** daemon, desktop **AppImage**, and **Mod
 
 Because this daemon talks directly to Linux `/dev/hidraw*` without exclusive locks and **never modifies IR tracking LED or haptic flags (`valid_flag1 = 0x00`)**, it is runtime-agnostic:
 
-- **Monado / Envision / OpenComposite / xrizer** — Supported (IR constellation tracking stays untouched).
+- **Monado / Envision / PSVR2-DriverKit / OpenComposite / xrizer** — Supported (IR constellation tracking stays untouched).
 - **SteamVR on Linux (incl. Windows VR games running via Proton / Wine)** — Supported as long as your PSVR2 Sense controllers are paired over Linux Bluetooth. Mods running inside Proton/Wine can reach `127.0.0.1:8766` (UDP) and `127.0.0.1:8765` (HTTP/WS) directly with zero extra setup. *(Note: if a separate driver actively overwrites the trigger motor flag `0x04` every frame, it may reset active trigger effects.)*
 
 ---
 
-## For Players: How to Use with a Game Mod (3 Steps)
-
-If a VR game or mod supports this API, you only need to do the following:
+## Quick Start for Players
 
 ### Step 1: Install the `udev` rule *(one-time setup)*
 Download `99-psvr2-sense.rules` from **Releases** (or copy it from `packaging/`) so Linux allows non-root access to your Bluetooth controllers:
@@ -38,31 +36,63 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 Disconnect and reconnect your PSVR2 Sense controllers over Bluetooth once after installing the rule.
 
-### Step 2: Run the AppImage before starting your game
-Download `PSVR2-Triggers-x86_64.AppImage` from **Releases**, mark it executable, and launch it:
+### Step 2: Run the AppImage
+Download `PSVR2-Triggers-x86_64.AppImage` from [**Releases**](https://github.com/samisamcio/psvr2-sense-adaptive-triggers-linux/releases), mark it executable, and launch it:
 
 ```bash
 chmod +x PSVR2-Triggers-x86_64.AppImage
 ./PSVR2-Triggers-x86_64.AppImage
 ```
-- **Double-click / GUI mode:** opens the control panel and runs the API automatically in the background (you can minimize it while playing).
-- **Headless daemon mode (no GUI required):** `./PSVR2-Triggers-x86_64.AppImage --daemon`
+- **GUI mode (default):** opens the control panel with the **Controls & Diagnostics** and **Games** tabs, and runs the API automatically in the background (minimize it while playing).
+- **Headless daemon mode:** `./PSVR2-Triggers-x86_64.AppImage --daemon`
 - **CLI mode:** `./PSVR2-Triggers-x86_64.AppImage --ctl status`
+- **Standalone UE4 inspector/watcher:** `./PSVR2-Triggers-x86_64.AppImage --memwatch inspect-stride`
 
-### Step 3: Install the game mod and play
-Drop the mod into your game as usual (e.g. `BepInEx/plugins` or `Mods`) and launch the game. No ports or config files need to be changed — the mod automatically talks to the running AppImage.
+### Step 3: Open the **Games** tab in the AppImage
+Switch to the **Games** tab to toggle built-in zero-mod game integrations (**STRIDE VR** and **Universal OpenXR Smart Mode**) or follow the instructions for native mods (**SUPERHOT VR**).
 
 ---
 
-## Officially Supported Game Mods
+## Officially Supported Games & Modes
 
-| Game | Status | Mod Loader | Effects | Folder |
-| :--- | :--- | :--- | :--- | :--- |
-| **SUPERHOT VR** *(Steam / Proton)* | Official | MelonLoader (IL2CPP) | Pistol break, Shotgun heavy break, Uzi/MG full-auto vibration, Crossbow tension, empty-mag release, Mindwave pulse | [`mods/SuperhotVR-PSVR2Triggers/`](mods/SuperhotVR-PSVR2Triggers/) |
+| Game / Mode | Integration Type | Game Mods Needed? | Anti-Cheat Safe? | Trigger Effects |
+| :--- | :--- | :---: | :---: | :--- |
+| **STRIDE VR** *(Steam / Proton)* | **Official — Built-in Memory Watcher** *(AppImage `Games` tab)* | **None** | Singleplayer only (read-only RAM) | Per-hand Pistol (crisp click), Shotgun (heavy stiff break), UZI/SMG (35 Hz full-auto vibration), Empty Mag = Off, Parkour/Empty Hand = Off |
+| **SUPERHOT VR** *(Steam / Proton)* | **Official — Native MelonLoader Mod** ([`mods/SuperhotVR-PSVR2Triggers/`](mods/SuperhotVR-PSVR2Triggers/)) | `SuperhotVR_PSVR2Triggers.dll` | Singleplayer | Per-hand Pistol, Shotgun, Uzi/MG vibration, Crossbow bowstring, Bazooka, Empty Mag = Off, Mindwave pulse, Non-firearm items = Off |
+| **Any OpenXR VR Game** | **Experimental — Universal OpenXR Smart Mode** *(AppImage `Games` tab)* | **None** | **Yes (100%)** | Official Khronos OpenXR API layer (`smart`, `haptic_only`, or `always_weapon`) translating trigger/grip/haptics into adaptive triggers |
 
-### How to Install the SUPERHOT VR Mod (Linux / Proton)
+---
 
-1. **Install MelonLoader:** Download `MelonLoader.x64.zip` from [LavaGang/MelonLoader Releases](https://github.com/LavaGang/MelonLoader/releases) and extract it into your SUPERHOT VR folder (`~/.local/share/Steam/steamapps/common/SUPERHOT VR/`).
+### 1. STRIDE VR — Zero-Mod Built-in Watcher *(Toggle in AppImage → `Games`)*
+
+The AppImage includes a built-in read-only **Unreal Engine 4.27 Memory Watcher** (`process_vm_readv`) that reads STRIDE VR's live `LeftController` / `RightController`, `WeaponType`, `isEquiped`, and `CurrentAmmo` directly from RAM — **no files in the game folder and no DLL injection**.
+
+1. **One-time Linux permission setup** *(allows the AppImage to read singleplayer game RAM without root)*:
+   ```bash
+   echo 'kernel.yama.ptrace_scope = 0' | sudo tee /etc/sysctl.d/10-ptrace-psvr2.conf && sudo sysctl --system
+   ```
+   *(Or temporary until reboot: `sudo sysctl -w kernel.yama.ptrace_scope=0`. If you run the standalone `target/release/psvr2-triggersd` or `psvr2-memwatch` binary instead of the AppImage, you can grant per-binary `sudo setcap cap_sys_ptrace=ep <binary>` without changing `ptrace_scope`.)*
+2. Open **`PSVR2-Triggers-x86_64.AppImage`** → **Games** tab → click **Enable STRIDE VR Watcher**.
+3. Launch **STRIDE VR** from Steam — the watcher attaches automatically and resets triggers to neutral when you exit!
+
+---
+
+### 2. Universal OpenXR Smart Mode — Any OpenXR Game *(Toggle in AppImage → `Games`)*
+
+Uses a bundled Khronos **OpenXR implicit API Layer** ([`openxr-layer/`](openxr-layer/)) that sits cleanly between your VR game and Monado / Envision / SteamVR — **zero mods, zero memory reading, 100% Anti-Cheat safe**.
+
+1. Open **`PSVR2-Triggers-x86_64.AppImage`** → **Games** tab → choose a mode (`Smart`, `Haptic Only`, or `Always Weapon`) → click **Enable OpenXR Smart Mode**.
+2. Launch (or restart) any OpenXR VR game.
+3. **Notes:**
+   - Because OpenXR does not expose weapon class names, *Smart* mode uses trigger + grip + haptic heuristics — strong non-weapon haptics (e.g. parkour ledges) may briefly arm a trigger.
+   - Automatically skips `SUPERHOT VR` and `StrideClient` via `~/.config/psvr2-triggers/openxr-layer.conf` so it never clashes with dedicated game integrations.
+   - To disable for a single Steam game, add to Launch Options: `DISABLE_PSVR2_TRIGGERS_LAYER=1 %command%`
+
+---
+
+### 3. SUPERHOT VR — Official Native Mod (MelonLoader IL2CPP)
+
+1. **Install MelonLoader:** Download `MelonLoader.x64.zip` from [LavaGang/MelonLoader Releases](https://github.com/LavaGang/MelonLoader/releases) and extract it into `~/.local/share/Steam/steamapps/common/SUPERHOT VR/`.
 2. **Add portable .NET 6 Runtime (Proton requirement):** Download Microsoft's Windows x64 `dotnet-runtime-6.0.36-win-x64.zip` from [dotnet.microsoft.com](https://dotnet.microsoft.com/en-us/download/dotnet/6.0) and extract it into:
    ```text
    ~/.local/share/Steam/steamapps/common/SUPERHOT VR/MelonLoader/Dependencies/dotnet/
@@ -75,9 +105,9 @@ Drop the mod into your game as usual (e.g. `BepInEx/plugins` or `Mods`) and laun
    ```text
    ~/.local/share/Steam/steamapps/common/SUPERHOT VR/Mods/SuperhotVR_PSVR2Triggers.dll
    ```
-5. **Play:** Start `PSVR2-Triggers-x86_64.AppImage`, launch **SUPERHOT VR** from Steam, and enjoy adaptive triggers on every firearm!
+5. **Play:** Keep `PSVR2-Triggers-x86_64.AppImage` open and launch **SUPERHOT VR** from Steam!
 
-See [`mods/SuperhotVR-PSVR2Triggers/README.md`](mods/SuperhotVR-PSVR2Triggers/README.md) for weapon details, configuration options (`UserData/MelonPreferences.cfg`), and instructions for building the mod from source.
+See [`mods/SuperhotVR-PSVR2Triggers/README.md`](mods/SuperhotVR-PSVR2Triggers/README.md) for configuration options (`UserData/MelonPreferences.cfg`) and building from source.
 
 ---
 
@@ -141,7 +171,7 @@ curl http://127.0.0.1:8765/api/v1/status
 
 ## Building from Source
 
-Requires Rust (`cargo`), `gcc`, `pkg-config`, `gtk3`, and `webkit2gtk-4.1`:
+Requires Rust (`cargo`), `gcc`, `pkg-config`, `gtk3`, `webkit2gtk-4.1`, and `openxr` headers (optional, for bundling the OpenXR API layer):
 
 ```bash
 cargo test
