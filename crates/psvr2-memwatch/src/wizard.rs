@@ -468,7 +468,15 @@ pub fn analyze_snapshots(
         if infinite_ammo_prop.is_none() && matches!(e.val, SnapVal::Bool(_)) && fl.contains("infinit") && fl.contains("ammo") {
             infinite_ammo_prop = Some(e.field_prop.clone());
         }
-        if ammo_prop.is_none() && matches!(e.val, SnapVal::Int(v) if v > 0) && (fl == "currentammo" || fl == "ammo" || fl == "ammocount") {
+        if ammo_prop.is_none()
+            && matches!(e.val, SnapVal::Int(v) if v >= 0)
+            && fl.contains("ammo")
+            && !fl.contains("max")
+            && !fl.contains("infinit")
+            && !fl.contains("reserve")
+            && !fl.contains("total")
+            && !fl.contains("backpack")
+        {
             ammo_prop = Some(e.field_prop.clone());
         }
         if weapon_type_prop.is_none()
@@ -654,11 +662,17 @@ pub fn generate_ue4_plugin_json(
         })
         .collect();
 
-    let default_fields = analysis
-        .profiles
-        .first()
-        .map(|(_, lbl, preset)| preset_to_json_fields(preset, lbl))
-        .unwrap_or_else(|| preset_to_json_fields("pistol", "Pistol"));
+    // When matching by UClass name (generic HeldObject slot), unknown items should default to Off
+    // so enemies, magazines, boxes, and melee items never trigger firearm resistance!
+    let default_fields = if analysis.weapon_type_prop.is_some() {
+        analysis
+            .profiles
+            .first()
+            .map(|(_, lbl, preset)| preset_to_json_fields(preset, lbl))
+            .unwrap_or_else(|| preset_to_json_fields("pistol", "Pistol"))
+    } else {
+        r#"{ "label": "Other", "mode": "off" }"#.to_string()
+    };
 
     format!(
         "{{\n  \"id\": {},\n  \"name\": {},\n  \"type\": \"ue4_memory\",\n  \"version\": \"1.0.0\",\n  \"author\": {},\n  \"official\": false,\n  \"singleplayer_only\": true,\n  \"engine\": \"Unreal Engine 4\",\n  \"description\": {},\n  \"process\": {},\n  \"globals\": {{\n    \"fname_pool_rva\": \"0x{:08x}\",\n    \"guobject_array_rva\": \"0x{:08x}\",\n    \"gworld_rva\": \"0x{:08x}\"\n  }},\n  \"hands\": {{\n{}\n  }},\n  \"profiles\": {{\n{}\n  }},\n  \"default_profile\": {}\n}}\n",
