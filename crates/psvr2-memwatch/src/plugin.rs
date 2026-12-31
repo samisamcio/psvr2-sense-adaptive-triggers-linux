@@ -6,9 +6,10 @@ use std::io;
 use std::path::Path;
 
 use psvr2_core::TriggerEffect;
-use psvr2_core::json::{self, JsonValue};
+use psvr2_core::json::{self, JsonValue, escape_json_str};
 
 use crate::ue4::{Ue4Globals, Ue4Reader};
+use crate::unity::UnityReader;
 
 #[derive(Debug, Clone)]
 pub struct WeaponProfileEntry {
@@ -46,6 +47,39 @@ pub struct Ue4MemoryPlugin {
 }
 
 #[derive(Debug, Clone)]
+pub struct UnityHandMapping {
+    pub assembly: String,
+    pub root_class: String,
+    pub root_static_field: String,
+    pub root_is_list: bool,
+    pub is_left_field: Option<String>,
+    pub weapon_chain: Vec<String>,
+    pub left_chain: Vec<String>,
+    pub right_chain: Vec<String>,
+    pub equipped_field: Option<String>,
+    pub ammo_field: Option<String>,
+    pub max_ammo_field: Option<String>,
+    pub infinite_ammo_field: Option<String>,
+    pub weapon_type_field: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UnityMemoryPlugin {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub official: bool,
+    pub singleplayer_only: bool,
+    pub engine: String,
+    pub description: String,
+    pub process: String,
+    pub unity: UnityHandMapping,
+    pub profiles: BTreeMap<String, WeaponProfileEntry>,
+    pub default_profile: WeaponProfileEntry,
+}
+
+#[derive(Debug, Clone)]
 pub struct NativeModPlugin {
     pub id: String,
     pub name: String,
@@ -68,6 +102,7 @@ pub struct NativeModPlugin {
 #[derive(Debug, Clone)]
 pub enum GamePlugin {
     Ue4Memory(Ue4MemoryPlugin),
+    UnityMemory(UnityMemoryPlugin),
     NativeMod(NativeModPlugin),
 }
 
@@ -75,6 +110,7 @@ impl GamePlugin {
     pub fn id(&self) -> &str {
         match self {
             GamePlugin::Ue4Memory(p) => &p.id,
+            GamePlugin::UnityMemory(p) => &p.id,
             GamePlugin::NativeMod(p) => &p.id,
         }
     }
@@ -82,6 +118,7 @@ impl GamePlugin {
     pub fn name(&self) -> &str {
         match self {
             GamePlugin::Ue4Memory(p) => &p.name,
+            GamePlugin::UnityMemory(p) => &p.name,
             GamePlugin::NativeMod(p) => &p.name,
         }
     }
@@ -95,6 +132,7 @@ impl GamePlugin {
 
         match ptype {
             "ue4_memory" => Ok(GamePlugin::Ue4Memory(parse_ue4_plugin(&root)?)),
+            "unity_memory" => Ok(GamePlugin::UnityMemory(parse_unity_plugin(&root)?)),
             "native_mod" => Ok(GamePlugin::NativeMod(parse_native_mod_plugin(&root)?)),
             other => Err(format!("unsupported plugin type '{other}'")),
         }
@@ -223,6 +261,89 @@ fn parse_ue4_plugin(root: &JsonValue) -> Result<Ue4MemoryPlugin, String> {
         process,
         globals,
         hands,
+        profiles,
+        default_profile,
+    })
+}
+
+fn opt_str_vec(obj: &JsonValue, key: &str) -> Vec<String> {
+    match obj.get_ci(key) {
+        Some(JsonValue::Array(items)) => items
+            .iter()
+            .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn parse_unity_plugin(root: &JsonValue) -> Result<UnityMemoryPlugin, String> {
+    let id = req_str(root, "id")?;
+    let name = req_str(root, "name")?;
+    let version = opt_str(root, "version").unwrap_or_else(|| "1.0.0".to_string());
+    let author = opt_str(root, "author").unwrap_or_else(|| "community".to_string());
+    let official = root
+        .get_ci("official")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let singleplayer_only = root
+        .get_ci("singleplayer_only")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let engine = opt_str(root, "engine").unwrap_or_else(|| "Unity".to_string());
+    let description = opt_str(root, "description").unwrap_or_default();
+    let process = req_str(root, "process")?;
+
+    let u = root
+        .get_ci("unity")
+        .ok_or_else(|| "missing 'unity' object".to_string())?;
+    let root_is_list = u
+        .get_ci("root_is_list")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let unity = UnityHandMapping {
+        assembly: opt_str(u, "assembly").unwrap_or_else(|| "Assembly-CSharp".to_string()),
+        root_class: req_str(u, "root_class")?,
+        root_static_field: req_str(u, "root_static_field")?,
+        root_is_list,
+        is_left_field: opt_str(u, "is_left_field"),
+        weapon_chain: opt_str_vec(u, "weapon_chain"),
+        left_chain: opt_str_vec(u, "left_chain"),
+        right_chain: opt_str_vec(u, "right_chain"),
+        equipped_field: opt_str(u, "equipped_field"),
+        ammo_field: opt_str(u, "ammo_field"),
+        max_ammo_field: opt_str(u, "max_ammo_field"),
+        infinite_ammo_field: opt_str(u, "infinite_ammo_field"),
+        weapon_type_field: opt_str(u, "weapon_type_field"),
+    };
+
+    let mut profiles = BTreeMap::new();
+    if let Some(JsonValue::Object(entries)) = root.get_ci("profiles") {
+        for (k, v) in entries {
+            let entry = parse_profile_entry(v, k)?;
+            profiles.insert(k.to_ascii_lowercase(), entry);
+        }
+    }
+
+    let default_profile = match root.get_ci("default_profile") {
+        Some(v) => parse_profile_entry(v, "Other")?,
+        None => WeaponProfileEntry {
+            label: "Other".to_string(),
+            effect: TriggerEffect::Off,
+        },
+    };
+
+    Ok(UnityMemoryPlugin {
+        id,
+        name,
+        version,
+        author,
+        official,
+        singleplayer_only,
+        engine,
+        description,
+        process,
+        unity,
         profiles,
         default_profile,
     })
@@ -508,6 +629,268 @@ pub fn clean_class_match_key(class_name: &str) -> String {
     }
 }
 
+pub fn preset_to_json_fields(preset: &str, label: &str) -> String {
+    let trimmed = preset.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        return trimmed.to_string();
+    }
+    let lbl = escape_json_str(label);
+    match trimmed.to_ascii_lowercase().as_str() {
+        "pistol_heavy" | "revolver" | "deagle" => format!(
+            r#"{{ "label": {lbl}, "mode": "weapon", "start_position": 2, "end_position": 6, "strength": 6 }}"#
+        ),
+        "shotgun" => format!(
+            r#"{{ "label": {lbl}, "mode": "weapon", "start_position": 2, "end_position": 8, "strength": 8 }}"#
+        ),
+        "rifle_semi" | "sniper" | "rifle" => format!(
+            r#"{{ "label": {lbl}, "mode": "weapon", "start_position": 3, "end_position": 7, "strength": 7 }}"#
+        ),
+        "smg" | "uzi" => format!(
+            r#"{{ "label": {lbl}, "mode": "vibration", "position": 2, "amplitude": 7, "frequency": 35 }}"#
+        ),
+        "rifle_auto" | "assault" => format!(
+            r#"{{ "label": {lbl}, "mode": "vibration", "position": 2, "amplitude": 6, "frequency": 25 }}"#
+        ),
+        "minigun" | "lmg" => format!(
+            r#"{{ "label": {lbl}, "mode": "vibration", "position": 1, "amplitude": 8, "frequency": 45 }}"#
+        ),
+        "bow" | "crossbow" => format!(
+            r#"{{ "label": {lbl}, "mode": "bow", "start_position": 1, "end_position": 7, "strength": 7, "snap_force": 7 }}"#
+        ),
+        "chainsaw" | "machine" => format!(
+            r#"{{ "label": {lbl}, "mode": "machine", "start_position": 1, "end_position": 9, "amplitude_a": 5, "amplitude_b": 7, "frequency": 40, "period": 5 }}"#
+        ),
+        "galloping" | "burst" => format!(
+            r#"{{ "label": {lbl}, "mode": "galloping", "start_position": 1, "end_position": 8, "first_foot": 2, "second_foot": 5, "frequency": 18 }}"#
+        ),
+        "heavy_resistance" | "slope" => format!(
+            r#"{{ "label": {lbl}, "mode": "slope_feedback", "start_position": 1, "end_position": 8, "start_strength": 1, "end_strength": 8 }}"#
+        ),
+        "soft_wall" | "feedback" => format!(
+            r#"{{ "label": {lbl}, "mode": "feedback", "position": 4, "strength": 4 }}"#
+        ),
+        "off" => format!(r#"{{ "label": {lbl}, "mode": "off" }}"#),
+        "heavy" => format!(
+            r#"{{ "label": {lbl}, "mode": "weapon", "start_position": 3, "end_position": 8, "strength": 8 }}"#
+        ),
+        _ => format!(
+            r#"{{ "label": {lbl}, "mode": "weapon", "start_position": 2, "end_position": 4, "strength": 3 }}"#
+        ),
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Generic Unity (IL2CPP + Mono) Read-Only Memory Plugin Evaluator & Live Capture
+// -----------------------------------------------------------------------------
+
+fn resolve_unity_hand_weapons(
+    ur: &mut UnityReader,
+    plugin: &UnityMemoryPlugin,
+) -> (Option<u64>, Option<u64>, bool) {
+    let Ok(Some(ci)) = ur.find_class(&plugin.unity.assembly, &plugin.unity.root_class) else {
+        return (None, None, false);
+    };
+    let Ok(Some(root_ptr)) = ur.read_static_ptr(&ci, &plugin.unity.root_static_field) else {
+        return (None, None, false);
+    };
+
+    if plugin.unity.root_is_list {
+        let Ok(elems) = ur.read_list_objects(root_ptr, 8) else {
+            return (None, None, false);
+        };
+        if elems.is_empty() {
+            return (None, None, false);
+        }
+        let mut left_hand = None;
+        let mut right_hand = None;
+        if let Some(ref lf) = plugin.unity.is_left_field {
+            for elem in elems {
+                if let Ok(Some(is_l)) = ur.read_field_bool(elem, lf) {
+                    if is_l && left_hand.is_none() {
+                        left_hand = Some(elem);
+                    } else if !is_l && right_hand.is_none() {
+                        right_hand = Some(elem);
+                    }
+                }
+            }
+        } else {
+            left_hand = elems.first().copied();
+            right_hand = elems.get(1).copied();
+        }
+        let lw = left_hand.and_then(|h| ur.follow_chain(h, &plugin.unity.weapon_chain).ok().flatten());
+        let rw = right_hand.and_then(|h| ur.follow_chain(h, &plugin.unity.weapon_chain).ok().flatten());
+        (lw, rw, true)
+    } else {
+        let lw = if plugin.unity.left_chain.is_empty() {
+            None
+        } else {
+            ur.follow_chain(root_ptr, &plugin.unity.left_chain).ok().flatten()
+        };
+        let rw = if plugin.unity.right_chain.is_empty() {
+            None
+        } else {
+            ur.follow_chain(root_ptr, &plugin.unity.right_chain).ok().flatten()
+        };
+        (lw, rw, true)
+    }
+}
+
+/// Evaluates Left and Right hands of any Unity (IL2CPP/Mono) game using its JSON plugin definition.
+pub fn evaluate_unity_plugin(
+    ur: &mut UnityReader,
+    plugin: &UnityMemoryPlugin,
+) -> (PluginHandEval, PluginHandEval) {
+    let (left_gun, right_gun, root_found) = resolve_unity_hand_weapons(ur, plugin);
+    if !root_found {
+        let idle = PluginHandEval {
+            effect: TriggerEffect::Off,
+            label: "In menu / loading -> Off".to_string(),
+            object_class: String::new(),
+        };
+        return (idle.clone(), idle);
+    }
+    (
+        evaluate_unity_weapon_obj(ur, plugin, left_gun),
+        evaluate_unity_weapon_obj(ur, plugin, right_gun),
+    )
+}
+
+fn evaluate_unity_weapon_obj(
+    ur: &mut UnityReader,
+    plugin: &UnityMemoryPlugin,
+    gun_opt: Option<u64>,
+) -> PluginHandEval {
+    let Some(gun) = gun_opt else {
+        return PluginHandEval {
+            effect: TriggerEffect::Off,
+            label: "Empty hand -> Off".to_string(),
+            object_class: String::new(),
+        };
+    };
+
+    let obj_cls = ur.object_class_name(gun).unwrap_or_default();
+    let cls_lower = obj_cls.to_ascii_lowercase();
+
+    if let Some(ref eq_field) = plugin.unity.equipped_field {
+        if !ur.read_field_bool(gun, eq_field).ok().flatten().unwrap_or(false) {
+            return PluginHandEval {
+                effect: TriggerEffect::Off,
+                label: "Holstered / Empty hand -> Off".to_string(),
+                object_class: obj_cls,
+            };
+        }
+    }
+
+    let ammo = plugin
+        .unity
+        .ammo_field
+        .as_deref()
+        .and_then(|f| ur.read_field_i32(gun, f).ok().flatten());
+    let max_ammo = plugin
+        .unity
+        .max_ammo_field
+        .as_deref()
+        .and_then(|f| ur.read_field_i32(gun, f).ok().flatten());
+    let infinite = plugin
+        .unity
+        .infinite_ammo_field
+        .as_deref()
+        .and_then(|f| ur.read_field_bool(gun, f).ok().flatten())
+        .unwrap_or(false);
+
+    let mut matched_explicit: Option<&WeaponProfileEntry> = None;
+    if let Some(ref wt_field) = plugin.unity.weapon_type_field {
+        if let Some(wt_val) = ur.read_field_i32(gun, wt_field).ok().flatten() {
+            matched_explicit = plugin.profiles.get(&wt_val.to_string());
+        } else if let Some(wt_u8) = ur.read_field_u8(gun, wt_field).ok().flatten() {
+            matched_explicit = plugin.profiles.get(&wt_u8.to_string());
+        }
+    } else {
+        matched_explicit = plugin
+            .profiles
+            .iter()
+            .find(|(k, _)| cls_lower.contains(k.as_str()))
+            .map(|(_, v)| v);
+    }
+
+    if plugin.unity.ammo_field.is_some() && ammo.is_none() && matched_explicit.is_none() {
+        return PluginHandEval {
+            effect: TriggerEffect::Off,
+            label: format!("Non-weapon [{obj_cls}] -> Off"),
+            object_class: obj_cls,
+        };
+    }
+
+    if !infinite {
+        if let Some(a) = ammo {
+            if a <= 0 {
+                let max_str = max_ammo.map(|m| format!("/{m}")).unwrap_or_default();
+                return PluginHandEval {
+                    effect: TriggerEffect::Off,
+                    label: format!("EMPTY [{obj_cls}] ({a}{max_str}) -> Off"),
+                    object_class: obj_cls,
+                };
+            }
+        }
+    }
+
+    let chosen = matched_explicit.unwrap_or(&plugin.default_profile);
+    let ammo_suffix = match (ammo, max_ammo) {
+        (Some(a), Some(m)) => format!(" ({a}/{m})"),
+        (Some(a), None) => format!(" ({a})"),
+        _ => String::new(),
+    };
+
+    PluginHandEval {
+        effect: chosen.effect.clone(),
+        label: format!(
+            "{} [{obj_cls}]{ammo_suffix} -> {}",
+            chosen.label,
+            chosen.effect.mode_name()
+        ),
+        object_class: obj_cls,
+    }
+}
+
+/// Captures the currently held weapon class / weapon_type from a running Unity game for Edit Plugin.
+pub fn capture_live_unity_weapon(plugin: &UnityMemoryPlugin) -> Result<CapturedLiveWeapon, String> {
+    let mut ur = UnityReader::attach(&plugin.process)
+        .map_err(|e| format!("Could not attach to Unity game {}: {e}", plugin.process))?;
+    let (left_gun, right_gun, root_found) = resolve_unity_hand_weapons(&mut ur, plugin);
+    if !root_found {
+        return Err("Unity root object is null — load into a playable level first!".to_string());
+    }
+
+    for (hand_label, gun_opt) in [("right", right_gun), ("left", left_gun)] {
+        let Some(gun) = gun_opt else { continue };
+        if let Some(ref eq_field) = plugin.unity.equipped_field {
+            if !ur.read_field_bool(gun, eq_field).ok().flatten().unwrap_or(false) {
+                continue;
+            }
+        }
+        let class_name = ur.object_class_name(gun).unwrap_or_default();
+        let wt = plugin
+            .unity
+            .weapon_type_field
+            .as_deref()
+            .and_then(|f| ur.read_field_u8(gun, f).ok().flatten());
+        let match_key = if let Some(v) = wt {
+            v.to_string()
+        } else {
+            clean_class_match_key(&class_name)
+        };
+        return Ok(CapturedLiveWeapon {
+            hand: hand_label.to_string(),
+            match_key,
+            object_name: class_name.clone(),
+            class_name,
+            weapon_type: wt,
+        });
+    }
+
+    Err("No weapon detected in Right or Left hand — hold the weapon during the 5s countdown!".to_string())
+}
+
 // -----------------------------------------------------------------------------
 // PE64 Static AOB Scanner (helps users create new UE4 JSON plugins in 1 command!)
 // -----------------------------------------------------------------------------
@@ -623,4 +1006,79 @@ fn scan_rip_targets(
         }
     }
     targets
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_unity_list_plugin_json() {
+        let raw = r#"{
+          "id": "unity_test_list",
+          "name": "Unity List Game",
+          "type": "unity_memory",
+          "version": "1.0.0",
+          "author": "tester",
+          "engine": "Unity IL2CPP",
+          "process": "TestUnity.exe",
+          "unity": {
+            "assembly": "Assembly-CSharp",
+            "root_class": "VRHandController",
+            "root_static_field": "all",
+            "root_is_list": true,
+            "is_left_field": "isLeft",
+            "weapon_chain": ["CurrentPickup", "Gun"],
+            "ammo_field": "currentAmmo"
+          },
+          "profiles": {
+            "pistol": { "label": "Pistol", "mode": "weapon", "start_position": 2, "end_position": 4, "strength": 3 }
+          },
+          "default_profile": { "label": "Other", "mode": "off" }
+        }"#;
+        let p = GamePlugin::from_json_str(raw).expect("parse unity_memory list plugin");
+        match p {
+            GamePlugin::UnityMemory(u) => {
+                assert_eq!(u.id, "unity_test_list");
+                assert!(u.unity.root_is_list);
+                assert_eq!(u.unity.is_left_field.as_deref(), Some("isLeft"));
+                assert_eq!(u.unity.weapon_chain, vec!["CurrentPickup", "Gun"]);
+                assert_eq!(u.unity.ammo_field.as_deref(), Some("currentAmmo"));
+                assert!(u.profiles.contains_key("pistol"));
+            }
+            _ => panic!("expected UnityMemory"),
+        }
+    }
+
+    #[test]
+    fn parse_unity_singleton_plugin_json() {
+        let raw = r#"{
+          "id": "unity_test_singleton",
+          "name": "Unity Singleton Game",
+          "type": "unity_memory",
+          "engine": "Unity Mono",
+          "process": "MonoGame.exe",
+          "unity": {
+            "assembly": "ThunderRoad",
+            "root_class": "Player",
+            "root_static_field": "local",
+            "root_is_list": false,
+            "left_chain": ["handLeft", "grabbedHandle", "item"],
+            "right_chain": ["handRight", "grabbedHandle", "item"]
+          },
+          "profiles": {
+            "bow": { "label": "Bow", "mode": "bow", "start_position": 1, "end_position": 7, "strength": 7, "snap_force": 7 }
+          }
+        }"#;
+        let p = GamePlugin::from_json_str(raw).expect("parse unity_memory singleton plugin");
+        match p {
+            GamePlugin::UnityMemory(u) => {
+                assert!(!u.unity.root_is_list);
+                assert_eq!(u.unity.left_chain.len(), 3);
+                assert_eq!(u.unity.right_chain.len(), 3);
+                assert_eq!(u.default_profile.effect, TriggerEffect::Off);
+            }
+            _ => panic!("expected UnityMemory"),
+        }
+    }
 }

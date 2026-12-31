@@ -384,28 +384,28 @@
       </div>
     </section>
 
-    <!-- Interactive UE4 Plugin Creator Wizard (Memory Diff + Publish to GitHub) -->
+    <!-- Interactive Universal Plugin Creator Wizard (UE4 + Unity IL2CPP / Mono + Publish to GitHub) -->
     <section class="card">
       <div class="card-head">
         <div>
-          <div class="card-title">UE4 Plugin Creator Wizard <span class="pill-tag">Auto Diff • Zero Code</span></div>
-          <div class="subtitle" style="margin-top:4px;">Create a new zero-mod UE4 VR game plugin automatically by taking 3 live snapshots, then publish it to GitHub so everyone gets it via <strong>Refresh</strong>!</div>
+          <div class="card-title">Universal Plugin Creator Wizard (UE4 + Unity) <span class="pill-tag">Auto Diff • Zero Code</span></div>
+          <div class="subtitle" style="margin-top:4px;">Create a new zero-mod <strong>Unreal Engine 4</strong> or <strong>Unity (IL2CPP &amp; Mono)</strong> VR game plugin automatically by taking 3 live snapshots, then publish it to GitHub so everyone gets it via <strong>Refresh</strong>!</div>
         </div>
-        <button class="btn small" onclick="discoverUe4Games()">Scan Steam UE4 Games</button>
+        <button class="btn small" onclick="discoverUe4Games()">Scan Steam UE4 &amp; Unity Games</button>
       </div>
 
       <!-- Step 1: Select Game .exe -->
       <div class="grid-2">
         <div class="control-grid">
-          <div class="field" style="grid-template-columns: 145px 1fr;">
-            <label for="wizSteamSelect">Detected Steam UE4</label>
+          <div class="field" style="grid-template-columns: 155px 1fr;">
+            <label for="wizSteamSelect">Detected Steam Games</label>
             <select id="wizSteamSelect" onchange="onWizSteamPick()">
-              <option value="">-- Click "Scan Steam UE4 Games" or enter path below --</option>
+              <option value="">-- Click "Scan Steam UE4 &amp; Unity Games" or enter path below --</option>
             </select>
           </div>
-          <div class="field" style="grid-template-columns: 145px 1fr;">
+          <div class="field" style="grid-template-columns: 155px 1fr;">
             <label for="wizExePath">Game .exe Path</label>
-            <input type="text" id="wizExePath" placeholder="/path/to/MyGame-Win64-Shipping.exe" />
+            <input type="text" id="wizExePath" placeholder="/path/to/MyGame.exe (UE4 or Unity)" />
           </div>
         </div>
         <div class="control-grid">
@@ -421,8 +421,8 @@
       </div>
 
       <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-        <button id="wizScanBtn" class="btn primary" onclick="wizScanExe()">Step 1: Scan .exe for UE4 Globals</button>
-        <span id="wizGlobalsPill" class="meta-pill">RVAs: not scanned yet</span>
+        <button id="wizScanBtn" class="btn primary" onclick="wizScanExe()">Step 1: Detect Engine &amp; Scan .exe</button>
+        <span id="wizGlobalsPill" class="meta-pill">Engine: not scanned yet</span>
       </div>
 
       <!-- Step 2: Live Memory Diff Snapshots -->
@@ -991,11 +991,14 @@ function renderUe4PluginCard(p, ptraceScope) {
        </div>`
     : '';
 
+  const isUnity = p.type === 'unity_memory';
+  const kindLabel = isUnity ? 'Zero-Mod Unity Plugin' : 'Zero-Mod UE4 Plugin';
+
   return `<div class="card">
     <div class="card-head">
       <div class="card-title">
         ${escapeHtml(p.name)}
-        <span class="pill-tag">${p.official ? 'Official' : 'Community'} • Zero-Mod UE4 Plugin</span>
+        <span class="pill-tag">${p.official ? 'Official' : 'Community'} • ${kindLabel}</span>
       </div>
       <span class="${badgeClass}">${badgeInner}</span>
     </div>
@@ -1015,7 +1018,7 @@ function renderUe4PluginCard(p, ptraceScope) {
       <button class="btn ${p.enabled ? 'danger' : 'primary'}" onclick="toggleMemPlugin('${escapeHtml(p.id)}', ${!p.enabled})">
         ${p.enabled ? 'Disable' : 'Enable'} ${escapeHtml(p.name)}
       </button>
-      <button class="btn small" onclick="openPluginEditor('${escapeHtml(p.id)}', '${escapeHtml(p.name).replace(/'/g, "\\'")}', 'ue4_memory')">Edit Plugin</button>
+      <button class="btn small" onclick="openPluginEditor('${escapeHtml(p.id)}', '${escapeHtml(p.name).replace(/'/g, "\\'")}', '${escapeHtml(p.type)}')">Edit Plugin</button>
       <button class="btn danger small" onclick="deletePlugin('${escapeHtml(p.id)}', '${escapeHtml(p.name).replace(/'/g, "\\'")}')">Delete Plugin</button>
     </div>
     ${permWarn}
@@ -1093,7 +1096,7 @@ function renderGamesStatus(g) {
   gamesState = g;
 
   const plugins = g.plugins || [];
-  const anyActive = plugins.some(p => p.type === 'ue4_memory' && p.enabled) || (g.openxr && g.openxr.enabled);
+  const anyActive = plugins.some(p => (p.type === 'ue4_memory' || p.type === 'unity_memory') && p.enabled) || (g.openxr && g.openxr.enabled);
   const navDot = document.getElementById('gamesNavDot');
   navDot.style.display = anyActive ? 'inline-block' : 'none';
   navDot.className = 'dot ' + (anyActive ? 'ok' : '');
@@ -1133,7 +1136,7 @@ function renderGamesStatus(g) {
       grid.innerHTML = `<div class="card"><div class="subtitle">No plugins loaded yet. Click <strong>Refresh Plugins from GitHub</strong> above.</div></div>`;
     } else {
       grid.innerHTML = plugins.map(p =>
-        p.type === 'ue4_memory' ? renderUe4PluginCard(p, ps) : renderNativeModCard(p)
+        (p.type === 'ue4_memory' || p.type === 'unity_memory') ? renderUe4PluginCard(p, ps) : renderNativeModCard(p)
       ).join('');
     }
   }
@@ -1142,7 +1145,7 @@ function renderGamesStatus(g) {
   if (editingPluginId) {
     const ep = plugins.find(x => x.id === editingPluginId);
     const pill = document.getElementById('editLiveClassPill');
-    if (ep && ep.type === 'ue4_memory') {
+    if (ep && (ep.type === 'ue4_memory' || ep.type === 'unity_memory')) {
       const liveCls = ep.right_class || ep.left_class || '';
       pill.textContent = liveCls ? `Live held class: ${liveCls}` : 'Live held class: (empty hand)';
       pill.dataset.liveClass = liveCls;
@@ -1251,7 +1254,7 @@ async function openPluginEditor(id, name, ptype) {
   const msg = document.getElementById('editPluginMsg');
   msg.style.display = 'none';
   document.getElementById('editPluginTitle').textContent = name;
-  document.getElementById('editWeaponHelper').style.display = (ptype === 'ue4_memory') ? 'grid' : 'none';
+  document.getElementById('editWeaponHelper').style.display = (ptype === 'ue4_memory' || ptype === 'unity_memory') ? 'grid' : 'none';
 
   const res = await fetch('/api/v1/games/plugin/raw', {
     method: 'POST',
@@ -1601,8 +1604,12 @@ async function discoverUe4Games() {
     const data = await res.json();
     discoveredUe4 = data.games || [];
     const sel = document.getElementById('wizSteamSelect');
-    sel.innerHTML = `<option value="">-- ${discoveredUe4.length} Steam UE4 game(s) detected --</option>` +
-      discoveredUe4.map((g, i) => `<option value="${i}">${escapeHtml(g.name)} (${escapeHtml(g.process)})</option>`).join('');
+    const tagMap = { ue4: 'UE4', unity_il2cpp: 'Unity IL2CPP', unity_mono: 'Unity Mono' };
+    sel.innerHTML = `<option value="">-- ${discoveredUe4.length} Steam UE4 / Unity game(s) detected --</option>` +
+      discoveredUe4.map((g, i) => {
+        const tag = tagMap[g.engine] || 'UE4';
+        return `<option value="${i}">[${tag}] ${escapeHtml(g.name)} (${escapeHtml(g.process)})</option>`;
+      }).join('');
   } catch (_) {}
 }
 
@@ -1623,9 +1630,15 @@ function showWizError(msg) {
 function renderWizState(w) {
   if (!w) return;
   wizState = w;
-  if (w.scanned && w.globals) {
-    document.getElementById('wizGlobalsPill').textContent =
-      `Scanned ${w.process} • FName=${w.globals.fname_pool_rva} • GObj=${w.globals.guobject_array_rva} • GWorld=${w.globals.gworld_rva}`;
+  if (w.scanned) {
+    if (w.engine && w.engine.startsWith('unity')) {
+      const label = w.engine === 'unity_il2cpp' ? 'Unity IL2CPP' : 'Unity Mono';
+      document.getElementById('wizGlobalsPill').textContent =
+        `Detected ${label} (${w.process}) • Ready for live Step 2 snapshots (no RVAs needed!)`;
+    } else if (w.globals) {
+      document.getElementById('wizGlobalsPill').textContent =
+        `Scanned UE4 ${w.process} • FName=${w.globals.fname_pool_rva} • GObj=${w.globals.guobject_array_rva} • GWorld=${w.globals.gworld_rva}`;
+    }
   }
   document.getElementById('wizBtnEmpty').className = 'btn ' + (w.has_empty ? 'success' : '');
   document.getElementById('wizBtnArmed').className = 'btn ' + (w.has_armed ? 'success' : '');
@@ -1663,10 +1676,10 @@ async function wizScanExe() {
   const exe_path = document.getElementById('wizExePath').value.trim();
   const name = document.getElementById('wizGameName').value.trim();
   const author = document.getElementById('wizAuthor').value.trim();
-  if (!exe_path) { showWizError('Select a Steam UE4 game or enter the path to *-Win64-Shipping.exe.'); return; }
+  if (!exe_path) { showWizError('Select a Steam UE4 or Unity game or enter the path to the game .exe.'); return; }
   const btn = document.getElementById('wizScanBtn');
   btn.disabled = true;
-  btn.textContent = 'Scanning binary…';
+  btn.textContent = 'Detecting engine…';
   try {
     const res = await fetch('/api/v1/games/wizard/scan', {
       method: 'POST',
@@ -1680,7 +1693,7 @@ async function wizScanExe() {
     showWizError('Scan error: ' + e);
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Step 1: Scan .exe for UE4 Globals';
+    btn.textContent = 'Step 1: Detect Engine & Scan .exe';
   }
 }
 
@@ -1788,6 +1801,11 @@ function wizSwapHands() {
       const tmp = obj.hands.left_controller_prop;
       obj.hands.left_controller_prop = obj.hands.right_controller_prop;
       obj.hands.right_controller_prop = tmp;
+      ta.value = JSON.stringify(obj, null, 2) + '\n';
+    } else if (obj.unity && !obj.unity.root_is_list) {
+      const tmp = obj.unity.left_chain;
+      obj.unity.left_chain = obj.unity.right_chain;
+      obj.unity.right_chain = tmp;
       ta.value = JSON.stringify(obj, null, 2) + '\n';
     }
   } catch (e) {

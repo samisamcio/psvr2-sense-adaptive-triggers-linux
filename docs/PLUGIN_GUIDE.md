@@ -6,18 +6,21 @@ That means **anyone** can add support for a new VR game with a single small `.js
 
 ---
 
-## Easiest Way: Built-in UE4 Plugin Creator Wizard (No Terminal Required!)
+## Easiest Way: Built-in Universal Plugin Creator Wizard (UE4 + Unity — No Terminal Required!)
 
-Open **`PSVR2-Triggers-x86_64.AppImage`** → **Games** tab → **UE4 Plugin Creator Wizard**:
+Open **`PSVR2-Triggers-x86_64.AppImage`** → **Games** tab → **Universal Plugin Creator Wizard (UE4 + Unity)**:
 
-1. Click **Scan Steam UE4 Games** (or paste the path to any `*-Win64-Shipping.exe`) and click **Step 1: Scan .exe for UE4 Globals**.
+1. Click **Scan Steam UE4 & Unity Games** (or paste the path to any UE4 `*-Win64-Shipping.exe` or Unity game `.exe`) and click **Step 1: Detect Engine & Scan .exe**.
+   - **Unreal Engine 4:** Automatically scans the binary for `FNamePool`, `GUObjectArray`, and `GWorld` RVAs.
+   - **Unity (IL2CPP & Mono):** Automatically detects `GameAssembly.dll` (IL2CPP) or `mono-2.0-bdwgc.dll` (Mono) — no static RVA scan needed!
 2. Launch the game in VR and enter a playable level (keep the 5-second countdown + audio beep enabled so you don't need to take off your headset):
    - Click **1. Snapshot Empty Hands** while holding nothing.
-   - Click **2. Snapshot Holding Weapon** while holding a gun.
-   - Click **3. Snapshot After 1 Shot (Ammo)** after firing 1 bullet.
-   - *(Optional)* Switch to a Shotgun / SMG / Bow and click **+ Record Weapon Variant**.
-3. The live Memory Diff automatically detects controller, weapon, equipped, ammo, and weapon-type fields and generates the complete `.json` plugin.
+   - Click **2. Snapshot Holding Weapon** while holding a gun in your **Right hand**.
+   - Click **3. Snapshot After 1 Shot** and fire 1 bullet **during** the 5s countdown (before the high beep).
+   - *(Optional)* Pick any of the 13+ presets or tune custom trigger sliders (**Test Feel (Right)**), switch to another weapon, and click **+ Record Weapon Variant**.
+3. The live Memory Diff automatically detects hands, held weapon chains, ammo, and weapon class names and generates the complete `.json` plugin.
 4. Click **Done — Save & Enable Locally** to test immediately, or click **Publish to GitHub (Share with Everyone)** to open a pre-filled GitHub Create File / Pull Request page in your browser!
+5. Need to add more guns later? Click **Edit Plugin** on any card → pick a preset/custom sliders → **Record Weapon in Hand (5s Timer)** — saves and hot-reloads live in-game!
 
 ---
 
@@ -102,7 +105,51 @@ Restart the AppImage (or test from CLI with `./PSVR2-Triggers-x86_64.AppImage --
 
 ---
 
-## Plugin Type 2: Auto-Install Native Game Mod (`native_mod`)
+## Plugin Type 2: Zero-Mod Unity (IL2CPP & Mono) Plugin (`unity_memory`)
+
+Works on singleplayer **Unity IL2CPP** (`GameAssembly.dll`) and **Unity Mono** (`mono-2.0-bdwgc.dll`) VR games with **zero mods and zero DLL injection**! The AppImage reads live Unity runtime metadata directly from the DLL's PE exports via read-only `process_vm_readv` and follows static singletons (e.g. `Player.local -> handRight -> weapon`) or static `List<T>` hand collections (e.g. `VRHandController.all`).
+
+You can inspect live Unity singletons & lists from CLI with:
+
+```bash
+./PSVR2-Triggers-x86_64.AppImage --memwatch inspect-unity MyUnityGame.exe
+```
+
+Example `unity_memory` plugin JSON (singleton style — set `"root_is_list": true` + `"is_left_field"` + `"weapon_chain"` for static `List<Hand>` style):
+
+```json
+{
+  "id": "my_unity_vr_game",
+  "name": "My Unity VR Game",
+  "type": "unity_memory",
+  "version": "1.0.0",
+  "author": "your_github_username",
+  "official": false,
+  "singleplayer_only": true,
+  "engine": "Unity Mono",
+  "description": "Zero-mod read-only Unity adaptive triggers plugin.",
+  "process": "MyUnityGame.exe",
+  "unity": {
+    "assembly": "Assembly-CSharp",
+    "root_class": "Player",
+    "root_static_field": "local",
+    "root_is_list": false,
+    "left_chain": ["handLeft", "heldWeapon"],
+    "right_chain": ["handRight", "heldWeapon"],
+    "ammo_field": "currentAmmo"
+  },
+  "profiles": {
+    "pistol": { "label": "Pistol", "mode": "weapon", "start_position": 2, "end_position": 4, "strength": 3 },
+    "shotgun": { "label": "Shotgun", "mode": "weapon", "start_position": 2, "end_position": 8, "strength": 8 },
+    "smg": { "label": "SMG", "mode": "vibration", "position": 2, "amplitude": 7, "frequency": 35 }
+  },
+  "default_profile": { "label": "Other", "mode": "off" }
+}
+```
+
+---
+
+## Plugin Type 3: Auto-Install Native Game Mod (`native_mod`)
 
 For Unity (MelonLoader) or custom-engine mods distributed as a `.dll` on GitHub Releases, create a `native_mod` plugin JSON so the AppImage can auto-detect the user's Steam folder and install MelonLoader + `.NET 6` + your `.dll` in one click:
 

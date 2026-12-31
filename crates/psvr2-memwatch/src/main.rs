@@ -10,10 +10,14 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use psvr2_memwatch::plugin::{GamePlugin, evaluate_ue4_plugin_pawn, scan_ue4_exe_rvas};
+use psvr2_memwatch::plugin::{
+    GamePlugin, evaluate_ue4_plugin_pawn, evaluate_unity_plugin, scan_ue4_exe_rvas,
+};
 use psvr2_memwatch::proc_mem::ProcMem;
 use psvr2_memwatch::stride::{STRIDE_EXE, STRIDE_UE4_GLOBALS, evaluate_stride_pawn};
 use psvr2_memwatch::ue4::{Ue4Globals, Ue4Reader};
+use psvr2_memwatch::unity::UnityReader;
+use psvr2_memwatch::unity_wizard::take_unity_snapshot;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -40,6 +44,13 @@ fn main() {
                 gworld_rva: parse_hex(&args[5]),
             };
             run_inspect_ue4(&args[2], g);
+        }
+        "inspect-unity" => {
+            if args.len() < 3 {
+                eprintln!("Usage: psvr2-memwatch inspect-unity <Process.exe>");
+                std::process::exit(2);
+            }
+            run_inspect_unity(&args[2]);
         }
         "scan-exe" => {
             if args.len() < 3 {
@@ -68,9 +79,10 @@ fn main() {
             println!();
             println!("Commands:");
             println!("  scan-exe <Game-Win64-Shipping.exe>   Find UE4 FNamePool / GUObjectArray / GWorld RVAs");
-            println!("  inspect-ue4 <exe> <fn> <obj> <wld>   Dump live PlayerPawn weapon/hand/ammo properties");
+            println!("  inspect-ue4 <exe> <fn> <obj> <wld>   Dump live UE4 PlayerPawn weapon/hand/ammo properties");
+            println!("  inspect-unity <Process.exe>          Dump live Unity (IL2CPP/Mono) singleton/list weapon props");
             println!("  inspect-stride                       Inspect live STRIDE VR weapon/hand objects in RAM");
-            println!("  watch-plugin <plugin.json> [udp]     Run any ue4_memory JSON plugin against UDP API");
+            println!("  watch-plugin <plugin.json> [udp]     Run any ue4_memory or unity_memory JSON plugin");
             println!("  watch-stride [udp_target]            Watch STRIDE VR (default 127.0.0.1:8766)");
         }
         other => {
@@ -116,13 +128,33 @@ fn run_scan_exe(path: &str) {
     }
 }
 
-fn run_watch_plugin(json_path: &str, udp_target: &str) {
-    let plugin = match GamePlugin::from_file(Path::new(json_path)) {
-        Ok(GamePlugin::Ue4Memory(p)) => p,
-        Ok(_) => {
-            eprintln!("Plugin {json_path} is not type 'ue4_memory'");
+fn run_inspect_unity(exe_name: &str) {
+    eprintln!("[memwatch] Attaching read-only to Unity process {exe_name}...");
+    match take_unity_snapshot(exe_name, "inspect") {
+        Ok(snap) => {
+            println!(
+                "Unity Snapshot OK! backend={:?} roots={} entries={}",
+                snap.backend,
+                snap.root_count,
+                snap.entries.len()
+            );
+            for (k, e) in snap.entries.iter().take(200) {
+                println!("  {k} = {}", e.val.describe());
+            }
+            if snap.entries.len() > 200 {
+                println!("  ... ({} more entries)", snap.entries.len() - 200);
+            }
+        }
+        Err(e) => {
+            eprintln!("[memwatch] Unity inspect failed: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+fn run_watch_plugin(json_path: &str, udp_target: &str) {
+    let loaded = match GamePlugin::from_file(Path::new(json_path)) {
+        Ok(p) => p,
         Err(e) => {
             eprintln!("Failed loading plugin: {e}");
             std::process::exit(1);
@@ -131,58 +163,103 @@ fn run_watch_plugin(json_path: &str, udp_target: &str) {
     let sock = UdpSocket::bind("127.0.0.1:0").expect("bind udp");
     let mut last_l = String::new();
     let mut last_r = String::new();
-    eprintln!(
-        "[memwatch] Loaded plugin '{}' ({}) -> waiting for {}...",
-        plugin.name, plugin.id, plugin.process
-    );
-    loop {
-        let Ok(mem) = ProcMem::attach_by_name(&plugin.process) else {
-            thread::sleep(Duration::from_secs(2));
-            continue;
-        };
-        let Ok(mut ue) = Ue4Reader::new(mem, plugin.globals) else {
-            thread::sleep(Duration::from_secs(2));
-            continue;
-        };
-        eprintln!("[memwatch] Attached to {} pid={}", plugin.name, ue.mem.pid);
-        while ue.mem.is_alive() {
-            let Ok((_, _, pawn)) = ue.get_local_pawn() else {
-                thread::sleep(Duration::from_millis(250));
-                continue;
-            };
-            if pawn < 0x10000 {
-                let off_l = r#"{"hand":"left","mode":"off"}"#;
-                let off_r = r#"{"hand":"right","mode":"off"}"#;
-                if last_l != off_l {
-                    let _ = sock.send_to(off_l.as_bytes(), udp_target);
-                    last_l = off_l.to_string();
+
+    match loaded {
+        GamePlugin::UnityMemory(plugin) => {
+            eprintln!(
+                "[memwatch] Loaded Unity plugin '{}' ({}) -> waiting for {}...",
+                plugin.name, plugin.id, plugin.process
+            );
+            loop {
+                let Ok(mut ur) = UnityReader::attach(&plugin.process) else {
+                    thread::sleep(Duration::from_secs(2));
+                    continue;
+                };
+                eprintln!(
+                    "[memwatch] Attached to {} ({:?}) pid={}",
+                    plugin.name, ur.backend, ur.mem.pid
+                );
+                while ur.mem.is_alive() {
+                    let (l, r) = evaluate_unity_plugin(&mut ur, &plugin);
+                    let jl = effect_to_udp_json("left", &l.effect);
+                    let jr = effect_to_udp_json("right", &r.effect);
+                    if jl != last_l {
+                        eprintln!("[{}] LEFT : {}", plugin.name, l.label);
+                        let _ = sock.send_to(jl.as_bytes(), udp_target);
+                        last_l = jl;
+                    }
+                    if jr != last_r {
+                        eprintln!("[{}] RIGHT: {}", plugin.name, r.label);
+                        let _ = sock.send_to(jr.as_bytes(), udp_target);
+                        last_r = jr;
+                    }
+                    thread::sleep(Duration::from_millis(25));
                 }
-                if last_r != off_r {
-                    let _ = sock.send_to(off_r.as_bytes(), udp_target);
-                    last_r = off_r.to_string();
-                }
-                thread::sleep(Duration::from_millis(100));
-                continue;
+                let _ = sock.send_to(br#"{"action":"reset"}"#, udp_target);
+                last_l.clear();
+                last_r.clear();
+                thread::sleep(Duration::from_secs(2));
             }
-            let (l, r) = evaluate_ue4_plugin_pawn(&mut ue, &plugin, pawn);
-            let jl = effect_to_udp_json("left", &l.effect);
-            let jr = effect_to_udp_json("right", &r.effect);
-            if jl != last_l {
-                eprintln!("[{}] LEFT : {}", plugin.name, l.label);
-                let _ = sock.send_to(jl.as_bytes(), udp_target);
-                last_l = jl;
-            }
-            if jr != last_r {
-                eprintln!("[{}] RIGHT: {}", plugin.name, r.label);
-                let _ = sock.send_to(jr.as_bytes(), udp_target);
-                last_r = jr;
-            }
-            thread::sleep(Duration::from_millis(25));
         }
-        let _ = sock.send_to(br#"{"action":"reset"}"#, udp_target);
-        last_l.clear();
-        last_r.clear();
-        thread::sleep(Duration::from_secs(2));
+        GamePlugin::Ue4Memory(plugin) => {
+            eprintln!(
+                "[memwatch] Loaded UE4 plugin '{}' ({}) -> waiting for {}...",
+                plugin.name, plugin.id, plugin.process
+            );
+            loop {
+                let Ok(mem) = ProcMem::attach_by_name(&plugin.process) else {
+                    thread::sleep(Duration::from_secs(2));
+                    continue;
+                };
+                let Ok(mut ue) = Ue4Reader::new(mem, plugin.globals) else {
+                    thread::sleep(Duration::from_secs(2));
+                    continue;
+                };
+                eprintln!("[memwatch] Attached to {} pid={}", plugin.name, ue.mem.pid);
+                while ue.mem.is_alive() {
+                    let Ok((_, _, pawn)) = ue.get_local_pawn() else {
+                        thread::sleep(Duration::from_millis(250));
+                        continue;
+                    };
+                    if pawn < 0x10000 {
+                        let off_l = r#"{"hand":"left","mode":"off"}"#;
+                        let off_r = r#"{"hand":"right","mode":"off"}"#;
+                        if last_l != off_l {
+                            let _ = sock.send_to(off_l.as_bytes(), udp_target);
+                            last_l = off_l.to_string();
+                        }
+                        if last_r != off_r {
+                            let _ = sock.send_to(off_r.as_bytes(), udp_target);
+                            last_r = off_r.to_string();
+                        }
+                        thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    let (l, r) = evaluate_ue4_plugin_pawn(&mut ue, &plugin, pawn);
+                    let jl = effect_to_udp_json("left", &l.effect);
+                    let jr = effect_to_udp_json("right", &r.effect);
+                    if jl != last_l {
+                        eprintln!("[{}] LEFT : {}", plugin.name, l.label);
+                        let _ = sock.send_to(jl.as_bytes(), udp_target);
+                        last_l = jl;
+                    }
+                    if jr != last_r {
+                        eprintln!("[{}] RIGHT: {}", plugin.name, r.label);
+                        let _ = sock.send_to(jr.as_bytes(), udp_target);
+                        last_r = jr;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+                let _ = sock.send_to(br#"{"action":"reset"}"#, udp_target);
+                last_l.clear();
+                last_r.clear();
+                thread::sleep(Duration::from_secs(2));
+            }
+        }
+        GamePlugin::NativeMod(_) => {
+            eprintln!("Plugin {json_path} is type 'native_mod' — install it via the AppImage Games tab.");
+            std::process::exit(1);
+        }
     }
 }
 

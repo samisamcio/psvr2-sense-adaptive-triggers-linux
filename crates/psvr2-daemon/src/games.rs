@@ -19,11 +19,12 @@ use std::time::Duration;
 use psvr2_core::json::{self, JsonValue, escape_json_str};
 use psvr2_core::{ControllerManager, Hand, TriggerEffect};
 use psvr2_memwatch::plugin::{
-    CapturedLiveWeapon, GamePlugin, NativeModPlugin, Ue4MemoryPlugin, capture_live_weapon,
-    evaluate_ue4_plugin_pawn,
+    CapturedLiveWeapon, GamePlugin, NativeModPlugin, capture_live_unity_weapon,
+    capture_live_weapon, evaluate_ue4_plugin_pawn, evaluate_unity_plugin,
 };
 use psvr2_memwatch::proc_mem::ProcMem;
 use psvr2_memwatch::ue4::Ue4Reader;
+use psvr2_memwatch::unity::UnityReader;
 
 use crate::ws::WsHub;
 
@@ -91,13 +92,13 @@ impl GamesManager {
 
         let mut mem_runtime = BTreeMap::new();
         for p in &plugins {
-            if let GamePlugin::Ue4Memory(u) = p {
-                let en = enabled_mem_ids.contains(&u.id);
+            if let Some((id, proc_name)) = mem_plugin_id_and_process(p) {
+                let en = enabled_mem_ids.contains(id);
                 mem_runtime.insert(
-                    u.id.clone(),
+                    id.to_string(),
                     MemPluginRuntime {
                         state_text: if en {
-                            format!("Waiting for {}...", u.process)
+                            format!("Waiting for {proc_name}...")
                         } else {
                             "Disabled".to_string()
                         },
@@ -122,7 +123,7 @@ impl GamesManager {
             ws_hub,
         });
 
-        spawn_ue4_plugins_worker(Arc::clone(&gm));
+        spawn_memory_plugins_worker(Arc::clone(&gm));
         gm
     }
 
@@ -131,11 +132,12 @@ impl GamesManager {
         let proc_name = inner
             .plugins
             .iter()
-            .find_map(|p| match p {
-                GamePlugin::Ue4Memory(u) if u.id == plugin_id => Some(u.process.clone()),
-                _ => None,
+            .find_map(|p| {
+                mem_plugin_id_and_process(p)
+                    .filter(|(id, _)| *id == plugin_id)
+                    .map(|(_, proc_name)| proc_name.to_string())
             })
-            .ok_or_else(|| format!("Unknown UE4 memory plugin '{plugin_id}'"))?;
+            .ok_or_else(|| format!("Unknown memory plugin '{plugin_id}'"))?;
 
         let was_enabled = inner.enabled_mem_ids.contains(plugin_id);
         if enabled {
@@ -220,20 +222,24 @@ impl GamesManager {
         }
     }
 
-    /// Captures the live held weapon class / WeaponType from a running UE4 game for Edit Plugin.
+    /// Captures the live held weapon class / WeaponType from a running UE4 or Unity game for Edit Plugin.
     pub fn capture_plugin_weapon(&self, plugin_id: &str) -> Result<CapturedLiveWeapon, String> {
         let plugin = {
             let inner = self.inner.lock().unwrap();
             inner
                 .plugins
                 .iter()
-                .find_map(|p| match p {
-                    GamePlugin::Ue4Memory(u) if u.id == plugin_id => Some(u.clone()),
-                    _ => None,
-                })
-                .ok_or_else(|| format!("Unknown UE4 memory plugin '{plugin_id}'"))?
+                .find(|p| p.id() == plugin_id)
+                .cloned()
+                .ok_or_else(|| format!("Unknown plugin '{plugin_id}'"))?
         };
-        capture_live_weapon(&plugin)
+        match plugin {
+            GamePlugin::Ue4Memory(u) => capture_live_weapon(&u),
+            GamePlugin::UnityMemory(u) => capture_live_unity_weapon(&u),
+            GamePlugin::NativeMod(_) => {
+                Err("Live weapon capture is only supported for UE4 / Unity memory plugins".to_string())
+            }
+        }
     }
 
     /// Reads the raw `.json` source of a local plugin by ID for editing in the UI.
@@ -311,13 +317,13 @@ impl GamesManager {
         {
             let mut inner = self.inner.lock().unwrap();
             inner.plugins = reloaded;
+            inner.config_version = inner.config_version.wrapping_add(1);
             let enabled_snapshot = inner.enabled_mem_ids.clone();
             let plugins_snapshot: Vec<(String, String)> = inner
                 .plugins
                 .iter()
-                .filter_map(|p| match p {
-                    GamePlugin::Ue4Memory(u) => Some((u.id.clone(), u.process.clone())),
-                    _ => None,
+                .filter_map(|p| {
+                    mem_plugin_id_and_process(p).map(|(id, pr)| (id.to_string(), pr.to_string()))
                 })
                 .collect();
             for (id, proc_name) in plugins_snapshot {
@@ -349,9 +355,8 @@ impl GamesManager {
         let plugins_snapshot: Vec<(String, String)> = inner
             .plugins
             .iter()
-            .filter_map(|p| match p {
-                GamePlugin::Ue4Memory(u) => Some((u.id.clone(), u.process.clone())),
-                _ => None,
+            .filter_map(|p| {
+                mem_plugin_id_and_process(p).map(|(id, pr)| (id.to_string(), pr.to_string()))
             })
             .collect();
         for (id, proc_name) in plugins_snapshot {
@@ -601,6 +606,42 @@ impl GamesManager {
                         prof_list.join(",")
                     ));
                 }
+                GamePlugin::UnityMemory(u) => {
+                    let enabled = inner.enabled_mem_ids.contains(&u.id);
+                    let rt = inner
+                        .mem_runtime
+                        .get(&u.id)
+                        .cloned()
+                        .unwrap_or_default();
+                    let pid_j = rt.pid.map(|v| v.to_string()).unwrap_or_else(|| "null".to_string());
+                    let prof_list: Vec<String> = u
+                        .profiles
+                        .iter()
+                        .map(|(_, entry)| {
+                            escape_json_str(&format!("{}: {}", entry.label, entry.effect.mode_name()))
+                        })
+                        .collect();
+                    plugins_json.push(format!(
+                        r#"{{"id":{},"name":{},"type":"unity_memory","version":{},"author":{},"official":{},"singleplayer_only":{},"engine":{},"description":{},"process":{},"enabled":{enabled},"attached":{},"pid":{pid_j},"permission_error":{},"state_text":{},"left_status":{},"right_status":{},"left_class":{},"right_class":{},"profiles":[{}]}}"#,
+                        escape_json_str(&u.id),
+                        escape_json_str(&u.name),
+                        escape_json_str(&u.version),
+                        escape_json_str(&u.author),
+                        u.official,
+                        u.singleplayer_only,
+                        escape_json_str(&u.engine),
+                        escape_json_str(&u.description),
+                        escape_json_str(&u.process),
+                        rt.attached,
+                        rt.permission_error,
+                        escape_json_str(&rt.state_text),
+                        escape_json_str(&rt.left_status),
+                        escape_json_str(&rt.right_status),
+                        escape_json_str(&rt.left_class),
+                        escape_json_str(&rt.right_class),
+                        prof_list.join(",")
+                    ));
+                }
                 GamePlugin::NativeMod(m) => {
                     let game_dir = resolve_game_dir(m, None);
                     let game_found = game_dir.is_some();
@@ -664,24 +705,31 @@ impl GamesManager {
     }
 }
 
+fn mem_plugin_id_and_process(p: &GamePlugin) -> Option<(&str, &str)> {
+    match p {
+        GamePlugin::Ue4Memory(u) => Some((&u.id, &u.process)),
+        GamePlugin::UnityMemory(u) => Some((&u.id, &u.process)),
+        GamePlugin::NativeMod(_) => None,
+    }
+}
+
 // -----------------------------------------------------------------------------
-// Generic Background Worker for ALL enabled `ue4_memory` JSON plugins
+// Generic Background Worker for ALL enabled `ue4_memory` & `unity_memory` JSON plugins
 // -----------------------------------------------------------------------------
 
-fn spawn_ue4_plugins_worker(gm: Arc<GamesManager>) {
+fn spawn_memory_plugins_worker(gm: Arc<GamesManager>) {
     thread::spawn(move || {
         loop {
-            let active_plugins: Vec<Ue4MemoryPlugin> = {
+            let active_plugins: Vec<GamePlugin> = {
                 let inner = gm.inner.lock().unwrap();
                 inner
                     .plugins
                     .iter()
-                    .filter_map(|p| match p {
-                        GamePlugin::Ue4Memory(u) if inner.enabled_mem_ids.contains(&u.id) => {
-                            Some(u.clone())
-                        }
-                        _ => None,
+                    .filter(|p| {
+                        matches!(p, GamePlugin::Ue4Memory(_) | GamePlugin::UnityMemory(_))
+                            && inner.enabled_mem_ids.contains(p.id())
                     })
+                    .cloned()
                     .collect()
             };
 
@@ -691,151 +739,182 @@ fn spawn_ue4_plugins_worker(gm: Arc<GamesManager>) {
             }
 
             let mut attached_any = false;
-            for plugin in &active_plugins {
-                let mem = match ProcMem::attach_by_name(&plugin.process) {
-                    Ok(m) => m,
-                    Err(e) => {
-                        let is_perm = e.kind() == io::ErrorKind::PermissionDenied;
-                        let mut inner = gm.inner.lock().unwrap();
-                        let rt = inner.mem_runtime.entry(plugin.id.clone()).or_default();
-                        rt.attached = false;
-                        rt.pid = None;
-                        rt.permission_error = is_perm;
-                        rt.state_text = if is_perm {
-                            format!(
-                                "{} detected, but read permission denied (ptrace_scope=1) — click 'Grant Memory Read Permission' above",
-                                plugin.name
-                            )
-                        } else {
-                            format!("Waiting for {} ({})...", plugin.name, plugin.process)
+            for item in &active_plugins {
+                match item {
+                    GamePlugin::Ue4Memory(plugin) => {
+                        let mem = match ProcMem::attach_by_name(&plugin.process) {
+                            Ok(m) => m,
+                            Err(e) => {
+                                record_wait_or_perm(&gm, &plugin.id, &plugin.name, &plugin.process, &e);
+                                continue;
+                            }
                         };
-                        rt.left_status = "—".to_string();
-                        rt.right_status = "—".to_string();
-                        continue;
-                    }
-                };
 
-                let pid = mem.pid;
-                let Ok(mut ue) = Ue4Reader::new(mem, plugin.globals) else {
-                    continue;
-                };
+                        let pid = mem.pid;
+                        let Ok(mut ue) = Ue4Reader::new(mem, plugin.globals) else {
+                            continue;
+                        };
 
-                attached_any = true;
-                eprintln!("[plugins/{}] Attached read-only to {} pid={pid}", plugin.id, plugin.name);
-                {
-                    let mut inner = gm.inner.lock().unwrap();
-                    let rt = inner.mem_runtime.entry(plugin.id.clone()).or_default();
-                    rt.attached = true;
-                    rt.pid = Some(pid);
-                    rt.permission_error = false;
-                    rt.state_text = format!("Connected to {} (PID {pid})", plugin.name);
-                }
+                        attached_any = true;
+                        eprintln!("[plugins/{}] Attached read-only (UE4) to {} pid={pid}", plugin.id, plugin.name);
+                        {
+                            let mut inner = gm.inner.lock().unwrap();
+                            let rt = inner.mem_runtime.entry(plugin.id.clone()).or_default();
+                            rt.attached = true;
+                            rt.pid = Some(pid);
+                            rt.permission_error = false;
+                            rt.state_text = format!("Connected to {} (PID {pid})", plugin.name);
+                        }
 
-                let mut last_left: Option<TriggerEffect> = None;
-                let mut last_right: Option<TriggerEffect> = None;
-                let mut live_plugin = plugin.clone();
-                let mut seen_ver = gm.inner.lock().unwrap().config_version;
+                        let mut last_left: Option<TriggerEffect> = None;
+                        let mut last_right: Option<TriggerEffect> = None;
+                        let mut live_plugin = plugin.clone();
+                        let mut seen_ver = gm.inner.lock().unwrap().config_version;
 
-                while ue.mem.is_alive() {
-                    let (still_enabled, cur_ver) = {
-                        let inner = gm.inner.lock().unwrap();
-                        (inner.enabled_mem_ids.contains(&live_plugin.id), inner.config_version)
-                    };
-                    if !still_enabled {
+                        while ue.mem.is_alive() {
+                            let (still_enabled, cur_ver) = {
+                                let inner = gm.inner.lock().unwrap();
+                                (inner.enabled_mem_ids.contains(&live_plugin.id), inner.config_version)
+                            };
+                            if !still_enabled {
+                                break;
+                            }
+                            if cur_ver != seen_ver {
+                                seen_ver = cur_ver;
+                                let updated = {
+                                    let inner = gm.inner.lock().unwrap();
+                                    inner.plugins.iter().find_map(|p| match p {
+                                        GamePlugin::Ue4Memory(u) if u.id == live_plugin.id => Some(u.clone()),
+                                        _ => None,
+                                    })
+                                };
+                                if let Some(u) = updated {
+                                    live_plugin = u;
+                                    last_left = None;
+                                    last_right = None;
+                                    eprintln!("[plugins/{}] Hot-reloaded updated UE4 plugin config!", live_plugin.id);
+                                } else {
+                                    break;
+                                }
+                            }
+
+                            let Ok((_, _, pawn)) = ue.get_local_pawn() else {
+                                thread::sleep(Duration::from_millis(250));
+                                continue;
+                            };
+
+                            let (left_eff, left_lbl, left_cls, right_eff, right_lbl, right_cls) = if pawn < 0x10000 {
+                                (
+                                    TriggerEffect::Off,
+                                    "In menu / loading -> Off".to_string(),
+                                    String::new(),
+                                    TriggerEffect::Off,
+                                    "In menu / loading -> Off".to_string(),
+                                    String::new(),
+                                )
+                            } else {
+                                let (l, r) = evaluate_ue4_plugin_pawn(&mut ue, &live_plugin, pawn);
+                                (l.effect, l.label, l.object_class, r.effect, r.label, r.object_class)
+                            };
+
+                            apply_hand_evals(
+                                &gm,
+                                &live_plugin.id,
+                                &mut last_left,
+                                &mut last_right,
+                                left_eff,
+                                left_lbl,
+                                left_cls,
+                                right_eff,
+                                right_lbl,
+                                right_cls,
+                            );
+                            thread::sleep(Duration::from_millis(25));
+                        }
+
+                        finish_plugin_detach(&gm, &plugin.id, &plugin.name, &plugin.process, pid);
                         break;
                     }
-                    // Hot-reload plugin profiles/fields immediately if user edited & saved!
-                    if cur_ver != seen_ver {
-                        seen_ver = cur_ver;
-                        let updated = {
-                            let inner = gm.inner.lock().unwrap();
-                            inner.plugins.iter().find_map(|p| match p {
-                                GamePlugin::Ue4Memory(u) if u.id == live_plugin.id => Some(u.clone()),
-                                _ => None,
-                            })
+                    GamePlugin::UnityMemory(plugin) => {
+                        let mut ur = match UnityReader::attach(&plugin.process) {
+                            Ok(u) => u,
+                            Err(e) => {
+                                record_wait_or_perm(&gm, &plugin.id, &plugin.name, &plugin.process, &e);
+                                continue;
+                            }
                         };
-                        if let Some(u) = updated {
-                            live_plugin = u;
-                            last_left = None;
-                            last_right = None;
-                            eprintln!("[plugins/{}] Hot-reloaded updated plugin config!", live_plugin.id);
-                        } else {
-                            break;
+
+                        let pid = ur.mem.pid;
+                        attached_any = true;
+                        eprintln!(
+                            "[plugins/{}] Attached read-only (Unity {:?}) to {} pid={pid}",
+                            plugin.id, ur.backend, plugin.name
+                        );
+                        {
+                            let mut inner = gm.inner.lock().unwrap();
+                            let rt = inner.mem_runtime.entry(plugin.id.clone()).or_default();
+                            rt.attached = true;
+                            rt.pid = Some(pid);
+                            rt.permission_error = false;
+                            rt.state_text = format!(
+                                "Connected to {} (Unity {:?}, PID {pid})",
+                                plugin.name, ur.backend
+                            );
                         }
-                    }
 
-                    let Ok((_, _, pawn)) = ue.get_local_pawn() else {
-                        thread::sleep(Duration::from_millis(250));
-                        continue;
-                    };
+                        let mut last_left: Option<TriggerEffect> = None;
+                        let mut last_right: Option<TriggerEffect> = None;
+                        let mut live_plugin = plugin.clone();
+                        let mut seen_ver = gm.inner.lock().unwrap().config_version;
 
-                    let (left_eff, left_lbl, left_cls, right_eff, right_lbl, right_cls) = if pawn < 0x10000 {
-                        (
-                            TriggerEffect::Off,
-                            "In menu / loading -> Off".to_string(),
-                            String::new(),
-                            TriggerEffect::Off,
-                            "In menu / loading -> Off".to_string(),
-                            String::new(),
-                        )
-                    } else {
-                        let (l, r) = evaluate_ue4_plugin_pawn(&mut ue, &live_plugin, pawn);
-                        (l.effect, l.label, l.object_class, r.effect, r.label, r.object_class)
-                    };
+                        while ur.mem.is_alive() {
+                            let (still_enabled, cur_ver) = {
+                                let inner = gm.inner.lock().unwrap();
+                                (inner.enabled_mem_ids.contains(&live_plugin.id), inner.config_version)
+                            };
+                            if !still_enabled {
+                                break;
+                            }
+                            if cur_ver != seen_ver {
+                                seen_ver = cur_ver;
+                                let updated = {
+                                    let inner = gm.inner.lock().unwrap();
+                                    inner.plugins.iter().find_map(|p| match p {
+                                        GamePlugin::UnityMemory(u) if u.id == live_plugin.id => Some(u.clone()),
+                                        _ => None,
+                                    })
+                                };
+                                if let Some(u) = updated {
+                                    live_plugin = u;
+                                    last_left = None;
+                                    last_right = None;
+                                    eprintln!("[plugins/{}] Hot-reloaded updated Unity plugin config!", live_plugin.id);
+                                } else {
+                                    break;
+                                }
+                            }
 
-                    {
-                        let mut inner = gm.inner.lock().unwrap();
-                        let rt = inner.mem_runtime.entry(live_plugin.id.clone()).or_default();
-                        rt.left_status = left_lbl;
-                        rt.right_status = right_lbl;
-                        rt.left_class = left_cls;
-                        rt.right_class = right_cls;
-                    }
+                            let (l, r) = evaluate_unity_plugin(&mut ur, &live_plugin);
+                            apply_hand_evals(
+                                &gm,
+                                &live_plugin.id,
+                                &mut last_left,
+                                &mut last_right,
+                                l.effect,
+                                l.label,
+                                l.object_class,
+                                r.effect,
+                                r.label,
+                                r.object_class,
+                            );
+                            thread::sleep(Duration::from_millis(25));
+                        }
 
-                    let mut changed = false;
-                    if last_left.as_ref() != Some(&left_eff) {
-                        let mut mgr = gm.manager.lock().unwrap();
-                        let _ = mgr.apply_effect(Hand::Left, left_eff.clone(), &plugin.id);
-                        last_left = Some(left_eff);
-                        changed = true;
+                        finish_plugin_detach(&gm, &plugin.id, &plugin.name, &plugin.process, pid);
+                        break;
                     }
-                    if last_right.as_ref() != Some(&right_eff) {
-                        let mut mgr = gm.manager.lock().unwrap();
-                        let _ = mgr.apply_effect(Hand::Right, right_eff.clone(), &plugin.id);
-                        last_right = Some(right_eff);
-                        changed = true;
-                    }
-                    if changed {
-                        let snap = gm.manager.lock().unwrap().status_json();
-                        gm.ws_hub.broadcast_text(&snap);
-                    }
-
-                    thread::sleep(Duration::from_millis(25));
+                    GamePlugin::NativeMod(_) => {}
                 }
-
-                eprintln!("[plugins/{}] Detached from {} (pid={pid}) — resetting triggers", plugin.id, plugin.name);
-                let snap = {
-                    let mut mgr = gm.manager.lock().unwrap();
-                    let _ = mgr.reset_all(&plugin.id);
-                    mgr.status_json()
-                };
-                gm.ws_hub.broadcast_text(&snap);
-
-                {
-                    let mut inner = gm.inner.lock().unwrap();
-                    let still_en = inner.enabled_mem_ids.contains(&plugin.id);
-                    let rt = inner.mem_runtime.entry(plugin.id.clone()).or_default();
-                    rt.attached = false;
-                    rt.pid = None;
-                    rt.left_status = "—".to_string();
-                    rt.right_status = "—".to_string();
-                    rt.state_text = if still_en {
-                        format!("Waiting for {} ({})...", plugin.name, plugin.process)
-                    } else {
-                        "Disabled".to_string()
-                    };
-                }
-                break;
             }
 
             if !attached_any {
@@ -843,6 +922,90 @@ fn spawn_ue4_plugins_worker(gm: Arc<GamesManager>) {
             }
         }
     });
+}
+
+fn record_wait_or_perm(gm: &GamesManager, id: &str, name: &str, process: &str, err: &io::Error) {
+    let is_perm = err.kind() == io::ErrorKind::PermissionDenied;
+    let mut inner = gm.inner.lock().unwrap();
+    let rt = inner.mem_runtime.entry(id.to_string()).or_default();
+    rt.attached = false;
+    rt.pid = None;
+    rt.permission_error = is_perm;
+    rt.state_text = if is_perm {
+        format!(
+            "{name} detected, but read permission denied (ptrace_scope=1) — click 'Grant Memory Read Permission' above"
+        )
+    } else {
+        format!("Waiting for {name} ({process})...")
+    };
+    rt.left_status = "—".to_string();
+    rt.right_status = "—".to_string();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_hand_evals(
+    gm: &GamesManager,
+    plugin_id: &str,
+    last_left: &mut Option<TriggerEffect>,
+    last_right: &mut Option<TriggerEffect>,
+    left_eff: TriggerEffect,
+    left_lbl: String,
+    left_cls: String,
+    right_eff: TriggerEffect,
+    right_lbl: String,
+    right_cls: String,
+) {
+    {
+        let mut inner = gm.inner.lock().unwrap();
+        let rt = inner.mem_runtime.entry(plugin_id.to_string()).or_default();
+        rt.left_status = left_lbl;
+        rt.right_status = right_lbl;
+        rt.left_class = left_cls;
+        rt.right_class = right_cls;
+    }
+
+    let mut changed = false;
+    if last_left.as_ref() != Some(&left_eff) {
+        let mut mgr = gm.manager.lock().unwrap();
+        let _ = mgr.apply_effect(Hand::Left, left_eff.clone(), plugin_id);
+        *last_left = Some(left_eff);
+        changed = true;
+    }
+    if last_right.as_ref() != Some(&right_eff) {
+        let mut mgr = gm.manager.lock().unwrap();
+        let _ = mgr.apply_effect(Hand::Right, right_eff.clone(), plugin_id);
+        *last_right = Some(right_eff);
+        changed = true;
+    }
+    if changed {
+        let snap = gm.manager.lock().unwrap().status_json();
+        gm.ws_hub.broadcast_text(&snap);
+    }
+}
+
+fn finish_plugin_detach(gm: &GamesManager, id: &str, name: &str, process: &str, pid: i32) {
+    eprintln!("[plugins/{id}] Detached from {name} (pid={pid}) — resetting triggers");
+    let snap = {
+        let mut mgr = gm.manager.lock().unwrap();
+        let _ = mgr.reset_all(id);
+        mgr.status_json()
+    };
+    gm.ws_hub.broadcast_text(&snap);
+
+    let mut inner = gm.inner.lock().unwrap();
+    let still_en = inner.enabled_mem_ids.contains(id);
+    let rt = inner.mem_runtime.entry(id.to_string()).or_default();
+    rt.attached = false;
+    rt.pid = None;
+    rt.left_status = "—".to_string();
+    rt.right_status = "—".to_string();
+    rt.left_class.clear();
+    rt.right_class.clear();
+    rt.state_text = if still_en {
+        format!("Waiting for {name} ({process})...")
+    } else {
+        "Disabled".to_string()
+    };
 }
 
 // -----------------------------------------------------------------------------
