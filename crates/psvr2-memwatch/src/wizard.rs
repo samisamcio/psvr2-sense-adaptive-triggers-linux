@@ -98,10 +98,20 @@ pub fn take_ue4_snapshot(
     let mut entries = BTreeMap::new();
     let mut pawn_ctrl_props = Vec::new();
 
-    let sub_kw = [
+    let sub_kw_l1 = [
         "hand", "controller", "weapon", "gun", "pistol", "shotgun", "rifle", "uzi", "smg",
         "bow", "equip", "hold", "grab", "grip", "inventory", "manager", "item", "slot",
         "holster", "right", "left", "arm", "interactor",
+    ];
+    // At level 2 (inside a hand/controller), only drill into weapon/item/held objects — NEVER back into another controller!
+    let sub_kw_l2 = [
+        "weapon", "gun", "pistol", "shotgun", "rifle", "uzi", "smg", "bow",
+        "equip", "hold", "held", "grabbed", "item", "actor", "object", "firearm", "current", "active",
+    ];
+    let banned_l2 = [
+        "other", "opposite", "owner", "pawn", "parent", "character", "player", "controller",
+        "mesh", "mat", "material", "sound", "audio", "particle", "vfx", "fx", "widget", "ui", "hud",
+        "collider", "collision", "sphere", "box", "arrow", "camera", "light", "settings",
     ];
     let skip_classes = [
         "SphereComponent",
@@ -121,7 +131,8 @@ pub fn take_ue4_snapshot(
     // Record direct Pawn properties
     collect_scalar_and_obj_props(&mut ue, pawn, "", "", &mut entries);
 
-    // Drill level 1: Pawn -> Controllers / Managers / Hands
+    // Collect all level-1 controller/subobject pointers first so level-2 never loops back to a sibling controller or Pawn
+    let mut level1_objs: Vec<(String, u64)> = Vec::new();
     let pawn_cls = ue.object_class(pawn).unwrap_or(0);
     if let Ok(p_props) = ue.class_properties(pawn_cls) {
         for p in p_props {
@@ -129,11 +140,11 @@ pub fn take_ue4_snapshot(
                 continue;
             }
             let lower = p.name.to_ascii_lowercase();
-            if !sub_kw.iter().any(|k| lower.contains(k)) {
+            if !sub_kw_l1.iter().any(|k| lower.contains(k)) {
                 continue;
             }
             let Ok(sub_ptr) = ue.mem.read_u64(pawn + p.offset) else { continue };
-            if sub_ptr < 0x10000 {
+            if sub_ptr < 0x10000 || sub_ptr == pawn {
                 continue;
             }
             let sub_cls_name = ue.object_class_name(sub_ptr).unwrap_or_default();
@@ -141,29 +152,40 @@ pub fn take_ue4_snapshot(
                 continue;
             }
             pawn_ctrl_props.push(p.name.clone());
-            collect_scalar_and_obj_props(&mut ue, sub_ptr, &p.name, "", &mut entries);
+            level1_objs.push((p.name.clone(), sub_ptr));
+        }
+    }
 
-            // Drill level 2: Controller -> Weapon / HeldItem
-            let sub_cls = ue.object_class(sub_ptr).unwrap_or(0);
-            if let Ok(s_props) = ue.class_properties(sub_cls) {
-                for sp in s_props {
-                    if sp.type_name != "ObjectProperty" {
-                        continue;
-                    }
-                    let slower = sp.name.to_ascii_lowercase();
-                    if !sub_kw.iter().any(|k| slower.contains(k)) {
-                        continue;
-                    }
-                    let Ok(leaf_ptr) = ue.mem.read_u64(sub_ptr + sp.offset) else { continue };
-                    if leaf_ptr < 0x10000 {
-                        continue;
-                    }
-                    let leaf_cls_name = ue.object_class_name(leaf_ptr).unwrap_or_default();
-                    if skip_classes.iter().any(|sc| leaf_cls_name.contains(sc)) {
-                        continue;
-                    }
-                    collect_scalar_and_obj_props(&mut ue, leaf_ptr, &p.name, &sp.name, &mut entries);
+    for (ctrl_name, sub_ptr) in &level1_objs {
+        collect_scalar_and_obj_props(&mut ue, *sub_ptr, ctrl_name, "", &mut entries);
+
+        // Drill level 2: Controller -> Weapon / HeldItem (skip self, Pawn, and any sibling controller like OtherController!)
+        let sub_cls = ue.object_class(*sub_ptr).unwrap_or(0);
+        if let Ok(s_props) = ue.class_properties(sub_cls) {
+            for sp in s_props {
+                if sp.type_name != "ObjectProperty" {
+                    continue;
                 }
+                let slower = sp.name.to_ascii_lowercase();
+                if banned_l2.iter().any(|b| slower.contains(b)) {
+                    continue;
+                }
+                if !sub_kw_l2.iter().any(|k| slower.contains(k)) {
+                    continue;
+                }
+                let Ok(leaf_ptr) = ue.mem.read_u64(*sub_ptr + sp.offset) else { continue };
+                if leaf_ptr < 0x10000
+                    || leaf_ptr == pawn
+                    || leaf_ptr == *sub_ptr
+                    || level1_objs.iter().any(|(_, ptr)| *ptr == leaf_ptr)
+                {
+                    continue;
+                }
+                let leaf_cls_name = ue.object_class_name(leaf_ptr).unwrap_or_default();
+                if skip_classes.iter().any(|sc| leaf_cls_name.contains(sc)) {
+                    continue;
+                }
+                collect_scalar_and_obj_props(&mut ue, leaf_ptr, ctrl_name, &sp.name, &mut entries);
             }
         }
     }
@@ -302,14 +324,14 @@ pub fn analyze_snapshots(
                 let mut score = 0;
                 if !armed_e.weapon_prop.is_empty() { score += 50; }
                 if !armed_e.ctrl_prop.is_empty() { score += 20; }
-                if fl.contains("equip") || fl.contains("hold") || fl.contains("active") || fl.contains("armed") {
-                    score += 40;
+                if fl.contains("equip") || fl.contains("active") || fl.contains("armed") {
+                    score += 45;
                 }
                 if wl.contains("weapon") || wl.contains("gun") || wl.contains("pistol") {
-                    score += 30;
+                    score += 35;
                 }
-                if fl.contains("grab") || fl.contains("grip") || fl.contains("trigger") {
-                    score -= 25; // prefer weapon-equipped bool over raw button press
+                if fl.contains("grab") || fl.contains("grip") || fl.contains("trigger") || fl.contains("press") {
+                    score -= 60; // strongly reject raw grab/grip/trigger input bools
                 }
                 if cl.contains("right") || cl.contains("left") {
                     score += 10;
@@ -320,13 +342,13 @@ pub fn analyze_snapshots(
                 let mut score = 0;
                 let cls_l = class_name.to_ascii_lowercase();
                 if !armed_e.ctrl_prop.is_empty() && armed_e.weapon_prop.is_empty() {
-                    score += 60;
+                    score += 75;
                 }
-                if fl.contains("weapon") || fl.contains("gun") || fl.contains("held") || fl.contains("equip") || fl.contains("pickup") {
-                    score += 40;
+                if fl.contains("weapon") || fl.contains("gun") || fl.contains("held") || fl.contains("equip") || fl.contains("pickup") || fl.contains("grabbed") || fl.contains("item") {
+                    score += 45;
                 }
-                if cls_l.contains("weapon") || cls_l.contains("gun") || cls_l.contains("pistol") || cls_l.contains("rifle") || cls_l.contains("shotgun") {
-                    score += 35;
+                if cls_l.contains("weapon") || cls_l.contains("gun") || cls_l.contains("pistol") || cls_l.contains("rifle") || cls_l.contains("shotgun") || cls_l.contains("uzi") || cls_l.contains("smg") {
+                    score += 45;
                 }
                 obj_hits.push((armed_e, score));
             }
@@ -337,28 +359,39 @@ pub fn analyze_snapshots(
     bool_hits.sort_by(|a, b| b.1.cmp(&a.1));
     obj_hits.sort_by(|a, b| b.1.cmp(&a.1));
 
-    if let Some((best, score)) = bool_hits.first() {
-        if *score >= 40 && !best.weapon_prop.is_empty() {
-            right_ctrl = best.ctrl_prop.clone();
-            weapon_prop = best.weapon_prop.clone();
-            equipped_prop = Some(best.field_prop.clone());
-            logs.push(format!(
-                "==> Auto-detected equipped toggle: {}.{}.{} (score={score})",
-                right_ctrl, weapon_prop, best.field_prop
-            ));
-        }
-    }
+    // Prefer whichever candidate scored highest (dynamic weapon pointer vs permanent weapon equipped bool)
+    let best_bool = bool_hits.first().copied();
+    let best_obj = obj_hits.first().copied();
 
-    if weapon_prop.is_empty() {
-        if let Some((best, score)) = obj_hits.first() {
-            right_ctrl = best.ctrl_prop.clone();
-            weapon_prop = best.field_prop.clone();
+    match (best_obj, best_bool) {
+        (Some((o, os)), Some((_b, bs))) if os >= bs && os >= 70 => {
+            right_ctrl = o.ctrl_prop.clone();
+            weapon_prop = o.field_prop.clone();
             equipped_prop = None;
             logs.push(format!(
-                "==> Auto-detected dynamic weapon pointer: {}.{} (score={score})",
+                "==> Auto-detected dynamic weapon pointer: {}.{} (class={}, score={os})",
+                right_ctrl, weapon_prop, o.val.describe()
+            ));
+        }
+        (_, Some((b, bs))) if bs >= 55 && !b.weapon_prop.is_empty() => {
+            right_ctrl = b.ctrl_prop.clone();
+            weapon_prop = b.weapon_prop.clone();
+            equipped_prop = Some(b.field_prop.clone());
+            logs.push(format!(
+                "==> Auto-detected equipped toggle: {}.{}.{} (score={bs})",
+                right_ctrl, weapon_prop, b.field_prop
+            ));
+        }
+        (Some((o, os)), _) if os >= 40 => {
+            right_ctrl = o.ctrl_prop.clone();
+            weapon_prop = o.field_prop.clone();
+            equipped_prop = None;
+            logs.push(format!(
+                "==> Auto-detected dynamic weapon pointer: {}.{} (score={os})",
                 right_ctrl, weapon_prop
             ));
         }
+        _ => {}
     }
 
     // Mirror Left/Right controller property names automatically

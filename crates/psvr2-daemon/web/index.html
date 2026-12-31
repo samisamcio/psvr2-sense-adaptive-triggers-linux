@@ -374,16 +374,21 @@
       <!-- Step 2: Live Memory Diff Snapshots -->
       <div class="info-box" style="display:grid; gap:10px;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-          <strong>Step 2: Launch the game, enter a map, and take snapshots</strong>
+          <strong>Step 2: Launch the game, enter a map, and take snapshots (do each action DURING the 5s timer, BEFORE the high beep!)</strong>
           <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; font-size:12.5px;">
             <input type="checkbox" id="wizDelay5s" checked /> 5-second countdown before capture (for VR headset)
           </label>
         </div>
+        <div class="subtitle" style="line-height:1.55;">
+          • <strong>1. Empty Hands:</strong> Drop/holster all weapons <em>during</em> the 5s countdown.<br/>
+          • <strong>2. Holding Weapon:</strong> Pick up a gun in your <strong>RIGHT hand</strong> <em>during</em> the 5s countdown and keep holding it.<br/>
+          • <strong>3. After 1 Shot:</strong> While still holding the same gun, <strong>fire 1 shot DURING the 5s countdown</strong> (before the final high beep — so ammo drops e.g. 12 → 11 before capture!).
+        </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
           <button id="wizBtnEmpty" class="btn" onclick="wizTakeSnapshot('empty')">1. Snapshot Empty Hands</button>
-          <button id="wizBtnArmed" class="btn" onclick="wizTakeSnapshot('armed')">2. Snapshot Holding Weapon</button>
-          <button id="wizBtnShot" class="btn" onclick="wizTakeSnapshot('shot')">3. Snapshot After 1 Shot (Ammo)</button>
-          <span id="wizCountdownPill" class="meta-pill" style="display:none; color:#fde68a;"></span>
+          <button id="wizBtnArmed" class="btn" onclick="wizTakeSnapshot('armed')">2. Snapshot Holding Weapon (Right Hand)</button>
+          <button id="wizBtnShot" class="btn" onclick="wizTakeSnapshot('shot')">3. Snapshot After 1 Shot (Fire during timer!)</button>
+          <span id="wizCountdownPill" class="meta-pill" style="display:none; color:#fde68a; font-weight:700;"></span>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
           <span class="subtitle">Optional — add more weapons (Shotgun, SMG, Bow):</span>
@@ -419,6 +424,7 @@
       <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
         <button class="btn success" onclick="wizSaveLocal()">Done — Save &amp; Enable Locally</button>
         <button class="btn primary" onclick="wizPublishGithub()">Publish to GitHub (Share with Everyone)</button>
+        <button class="btn small" onclick="wizSwapHands()">Swap Left / Right Hands</button>
         <button class="btn small" onclick="copyWizardJson(this)">Copy JSON</button>
       </div>
       <div id="wizPublishBox" class="info-box" style="display:none;"></div>
@@ -1314,14 +1320,20 @@ async function wizTakeSnapshot(step) {
   showWizError('');
   const useDelay = document.getElementById('wizDelay5s').checked;
   const cdPill = document.getElementById('wizCountdownPill');
+  const stepHint = {
+    empty: 'Drop all weapons NOW — capturing in',
+    armed: 'Hold weapon in RIGHT hand NOW — capturing in',
+    shot: 'FIRE 1 SHOT NOW (keep holding gun!) — capturing in',
+    extra: 'Hold variant weapon in RIGHT hand NOW — capturing in',
+  }[step] || `Capturing '${step}' in`;
   if (useDelay) {
     cdPill.style.display = 'inline-block';
     for (let s = 5; s >= 1; s--) {
-      cdPill.textContent = `Capturing '${step}' in ${s}s…`;
+      cdPill.textContent = `${stepHint} ${s}s…`;
       playBeep(520, 70);
       await new Promise(r => setTimeout(r, 1000));
     }
-    cdPill.textContent = 'Capturing now!';
+    cdPill.textContent = 'Capturing snapshot now!';
   }
 
   const label = step === 'extra' ? document.getElementById('wizExtraLabel').value.trim() : 'Pistol';
@@ -1398,6 +1410,21 @@ async function wizPublishGithub() {
 function copyWizardJson(btn) {
   const txt = document.getElementById('wizJsonOutput').value;
   if (txt) copyLiteral(txt, btn);
+}
+
+function wizSwapHands() {
+  const ta = document.getElementById('wizJsonOutput');
+  try {
+    const obj = JSON.parse(ta.value);
+    if (obj.hands) {
+      const tmp = obj.hands.left_controller_prop;
+      obj.hands.left_controller_prop = obj.hands.right_controller_prop;
+      obj.hands.right_controller_prop = tmp;
+      ta.value = JSON.stringify(obj, null, 2) + '\n';
+    }
+  } catch (e) {
+    showWizError('Could not swap hands in JSON: ' + e);
+  }
 }
 </script>
 </body>
