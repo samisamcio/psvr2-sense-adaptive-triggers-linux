@@ -9,6 +9,7 @@ use psvr2_core::json::{self, escape_json_str};
 use psvr2_core::{ControllerManager, Hand, TriggerEffect};
 
 use crate::games::GamesManager;
+use crate::wizard_api::WizardManager;
 use crate::ws::{
     compute_accept_key, encode_pong_frame, encode_text_frame, read_frame, WsHub, WsMessage,
 };
@@ -20,6 +21,7 @@ pub fn run_http_server(
     manager: Arc<Mutex<ControllerManager>>,
     ws_hub: WsHub,
     games_mgr: Arc<GamesManager>,
+    wizard_mgr: Arc<WizardManager>,
 ) -> std::io::Result<()> {
     let listener = TcpListener::bind(bind_addr)?;
     eprintln!("[api] Listening on http://{bind_addr} (Web UI + REST API + WebSocket /ws)");
@@ -31,8 +33,9 @@ pub fn run_http_server(
         let mgr = Arc::clone(&manager);
         let hub = ws_hub.clone();
         let gm = Arc::clone(&games_mgr);
+        let wm = Arc::clone(&wizard_mgr);
         std::thread::spawn(move || {
-            handle_connection(stream, mgr, hub, gm);
+            handle_connection(stream, mgr, hub, gm, wm);
         });
     }
     Ok(())
@@ -43,6 +46,7 @@ fn handle_connection(
     manager: Arc<Mutex<ControllerManager>>,
     ws_hub: WsHub,
     games_mgr: Arc<GamesManager>,
+    wizard_mgr: Arc<WizardManager>,
 ) {
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
@@ -109,7 +113,7 @@ fn handle_connection(
     }
     let body = String::from_utf8_lossy(&body_bytes);
 
-    route_http(&mut stream, method, path, &body, &manager, &ws_hub, &games_mgr);
+    route_http(&mut stream, method, path, &body, &manager, &ws_hub, &games_mgr, &wizard_mgr);
 }
 
 fn route_http(
@@ -120,6 +124,7 @@ fn route_http(
     manager: &Arc<Mutex<ControllerManager>>,
     ws_hub: &WsHub,
     games_mgr: &Arc<GamesManager>,
+    wizard_mgr: &Arc<WizardManager>,
 ) {
     match (method, path) {
         ("GET", "/") | ("GET", "/index.html") => {
@@ -128,6 +133,123 @@ fn route_http(
         ("GET", "/api/v1/status") | ("GET", "/api/status") => {
             let snapshot = manager.lock().unwrap().status_json();
             send_json(stream, 200, &snapshot);
+        }
+        ("GET", "/api/v1/games/wizard/discover") => {
+            let out = wizard_mgr.discover_ue4_games_json();
+            send_json(stream, 200, &out);
+        }
+        ("GET", "/api/v1/games/wizard/status") => {
+            let out = wizard_mgr.status_json();
+            send_json(stream, 200, &out);
+        }
+        ("POST", "/api/v1/games/wizard/scan") => {
+            let parsed = json::parse(body).ok();
+            let exe = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("exe_path").and_then(|s| s.as_str()))
+                .unwrap_or("");
+            let name = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("name").and_then(|s| s.as_str()));
+            let id = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("id").and_then(|s| s.as_str()));
+            let author = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("author").and_then(|s| s.as_str()));
+            match wizard_mgr.scan_exe(exe, name, id, author) {
+                Ok(state) => send_json(stream, 200, &state),
+                Err(e) => send_json(
+                    stream,
+                    400,
+                    &format!(r#"{{"ok":false,"error":{}}}"#, escape_json_str(&e)),
+                ),
+            }
+        }
+        ("POST", "/api/v1/games/wizard/snapshot") => {
+            let parsed = json::parse(body).ok();
+            let step = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("step").and_then(|s| s.as_str()))
+                .unwrap_or("");
+            let label = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("label").and_then(|s| s.as_str()));
+            let preset = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("preset").and_then(|s| s.as_str()));
+            match wizard_mgr.take_snapshot(step, label, preset) {
+                Ok(state) => send_json(stream, 200, &state),
+                Err(e) => send_json(
+                    stream,
+                    400,
+                    &format!(r#"{{"ok":false,"error":{}}}"#, escape_json_str(&e)),
+                ),
+            }
+        }
+        ("POST", "/api/v1/games/wizard/save") => {
+            let parsed = json::parse(body).ok();
+            let id = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("id").and_then(|s| s.as_str()))
+                .unwrap_or("");
+            let raw_json = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("json").and_then(|s| s.as_str()))
+                .unwrap_or("");
+            match wizard_mgr.save_local_plugin(games_mgr, id, raw_json) {
+                Ok(path) => {
+                    let g = games_mgr.status_json();
+                    send_json(
+                        stream,
+                        200,
+                        &format!(
+                            r#"{{"ok":true,"saved_path":{},"games":{g}}}"#,
+                            escape_json_str(&path)
+                        ),
+                    );
+                }
+                Err(e) => send_json(
+                    stream,
+                    400,
+                    &format!(r#"{{"ok":false,"error":{}}}"#, escape_json_str(&e)),
+                ),
+            }
+        }
+        ("POST", "/api/v1/games/wizard/publish") => {
+            let parsed = json::parse(body).ok();
+            let id = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("id").and_then(|s| s.as_str()))
+                .unwrap_or("");
+            let name = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("name").and_then(|s| s.as_str()))
+                .unwrap_or("New Game");
+            let raw_json = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("json").and_then(|s| s.as_str()))
+                .unwrap_or("");
+            match wizard_mgr.publish_plugin(games_mgr, id, name, raw_json) {
+                Ok((saved_path, new_file_url, catalog_url)) => {
+                    let g = games_mgr.status_json();
+                    send_json(
+                        stream,
+                        200,
+                        &format!(
+                            r#"{{"ok":true,"saved_path":{},"github_url":{},"catalog_url":{},"games":{g}}}"#,
+                            escape_json_str(&saved_path),
+                            escape_json_str(&new_file_url),
+                            escape_json_str(&catalog_url)
+                        ),
+                    );
+                }
+                Err(e) => send_json(
+                    stream,
+                    400,
+                    &format!(r#"{{"ok":false,"error":{}}}"#, escape_json_str(&e)),
+                ),
+            }
         }
         ("GET", "/api/v1/games/status") => {
             let status = games_mgr.status_json();

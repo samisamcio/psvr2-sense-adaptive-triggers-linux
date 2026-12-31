@@ -330,6 +330,100 @@
     <!-- Dynamically rendered JSON Plugins (UE4 Memory Watchers + Native Auto-Install Mods) -->
     <section id="pluginsGrid" class="grid-2"></section>
 
+    <!-- Interactive UE4 Plugin Creator Wizard (Memory Diff + Publish to GitHub) -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <div class="card-title">UE4 Plugin Creator Wizard <span class="pill-tag">Auto Diff • Zero Code</span></div>
+          <div class="subtitle" style="margin-top:4px;">Create a new zero-mod UE4 VR game plugin automatically by taking 3 live snapshots, then publish it to GitHub so everyone gets it via <strong>Refresh</strong>!</div>
+        </div>
+        <button class="btn small" onclick="discoverUe4Games()">Scan Steam UE4 Games</button>
+      </div>
+
+      <!-- Step 1: Select Game .exe -->
+      <div class="grid-2">
+        <div class="control-grid">
+          <div class="field" style="grid-template-columns: 145px 1fr;">
+            <label for="wizSteamSelect">Detected Steam UE4</label>
+            <select id="wizSteamSelect" onchange="onWizSteamPick()">
+              <option value="">-- Click "Scan Steam UE4 Games" or enter path below --</option>
+            </select>
+          </div>
+          <div class="field" style="grid-template-columns: 145px 1fr;">
+            <label for="wizExePath">Game .exe Path</label>
+            <input type="text" id="wizExePath" placeholder="/path/to/MyGame-Win64-Shipping.exe" />
+          </div>
+        </div>
+        <div class="control-grid">
+          <div class="field" style="grid-template-columns: 120px 1fr;">
+            <label for="wizGameName">Game Name</label>
+            <input type="text" id="wizGameName" placeholder="e.g. My VR Shooter" />
+          </div>
+          <div class="field" style="grid-template-columns: 120px 1fr;">
+            <label for="wizAuthor">GitHub Author</label>
+            <input type="text" id="wizAuthor" placeholder="your_github_username" />
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <button id="wizScanBtn" class="btn primary" onclick="wizScanExe()">Step 1: Scan .exe for UE4 Globals</button>
+        <span id="wizGlobalsPill" class="meta-pill">RVAs: not scanned yet</span>
+      </div>
+
+      <!-- Step 2: Live Memory Diff Snapshots -->
+      <div class="info-box" style="display:grid; gap:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <strong>Step 2: Launch the game, enter a map, and take snapshots</strong>
+          <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; font-size:12.5px;">
+            <input type="checkbox" id="wizDelay5s" checked /> 5-second countdown before capture (for VR headset)
+          </label>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <button id="wizBtnEmpty" class="btn" onclick="wizTakeSnapshot('empty')">1. Snapshot Empty Hands</button>
+          <button id="wizBtnArmed" class="btn" onclick="wizTakeSnapshot('armed')">2. Snapshot Holding Weapon</button>
+          <button id="wizBtnShot" class="btn" onclick="wizTakeSnapshot('shot')">3. Snapshot After 1 Shot (Ammo)</button>
+          <span id="wizCountdownPill" class="meta-pill" style="display:none; color:#fde68a;"></span>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <span class="subtitle">Optional — add more weapons (Shotgun, SMG, Bow):</span>
+          <input type="text" id="wizExtraLabel" value="Shotgun" style="width:140px; padding:5px 8px;" />
+          <select id="wizExtraPreset" style="width:170px; padding:5px 8px;">
+            <option value="shotgun">Preset: Shotgun (Heavy 8)</option>
+            <option value="smg">Preset: UZI / SMG (35 Hz)</option>
+            <option value="pistol">Preset: Pistol (Crisp 3)</option>
+            <option value="bow">Preset: Bow (Draw + Snap)</option>
+          </select>
+          <button class="btn small" onclick="wizTakeSnapshot('extra')">+ Record Weapon Variant</button>
+        </div>
+      </div>
+
+      <div id="wizErrBox" class="error-box" style="display:none;"></div>
+      <div id="wizDetectedRow" class="meta-row" style="display:none;"></div>
+
+      <!-- Live Diff Log + Generated Plugin JSON -->
+      <div class="grid-2">
+        <div style="display:flex; flex-direction:column; gap:6px;">
+          <div class="subtitle"><strong>Live Memory Diff Log</strong></div>
+          <div id="wizLogBox" class="log-box" style="min-height:170px; max-height:240px;">
+            <div class="subtitle">Scan a UE4 .exe and take snapshots to see live memory diffs here…</div>
+          </div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:6px;">
+          <div class="subtitle"><strong>Generated Plugin JSON</strong> (editable before Save / Publish)</div>
+          <textarea id="wizJsonOutput" rows="11" style="font-family:var(--mono); font-size:11.5px;" placeholder="Generated plugin JSON will appear automatically after Step 1 + Step 2 snapshots…"></textarea>
+        </div>
+      </div>
+
+      <!-- Step 3: Save Locally & Publish to GitHub -->
+      <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+        <button class="btn success" onclick="wizSaveLocal()">Done — Save &amp; Enable Locally</button>
+        <button class="btn primary" onclick="wizPublishGithub()">Publish to GitHub (Share with Everyone)</button>
+        <button class="btn small" onclick="copyWizardJson(this)">Copy JSON</button>
+      </div>
+      <div id="wizPublishBox" class="info-box" style="display:none;"></div>
+    </section>
+
     <!-- Universal OpenXR Smart Mode -->
     <section class="card">
       <div class="card-head">
@@ -1101,12 +1195,210 @@ async function onOpenxrModeChange() {
 }
 
 refreshGamesStatus();
+discoverUe4Games();
 setInterval(() => {
   const hasActive = (gamesState.plugins || []).some(p => p.enabled || p.install_busy);
   if (currentTab === 'games' || hasActive) {
     refreshGamesStatus();
   }
 }, 1200);
+
+// ---------------- UE4 Plugin Creator Wizard ----------------
+let wizState = {};
+let discoveredUe4 = [];
+
+function playBeep(freq = 880, durMs = 140) {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.frequency.value = freq;
+    gain.gain.value = 0.12;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    setTimeout(() => { osc.stop(); ctx.close(); }, durMs);
+  } catch (_) {}
+}
+
+async function discoverUe4Games() {
+  try {
+    const res = await fetch('/api/v1/games/wizard/discover');
+    const data = await res.json();
+    discoveredUe4 = data.games || [];
+    const sel = document.getElementById('wizSteamSelect');
+    sel.innerHTML = `<option value="">-- ${discoveredUe4.length} Steam UE4 game(s) detected --</option>` +
+      discoveredUe4.map((g, i) => `<option value="${i}">${escapeHtml(g.name)} (${escapeHtml(g.process)})</option>`).join('');
+  } catch (_) {}
+}
+
+function onWizSteamPick() {
+  const idx = document.getElementById('wizSteamSelect').value;
+  if (idx === '' || !discoveredUe4[idx]) return;
+  const g = discoveredUe4[idx];
+  document.getElementById('wizExePath').value = g.exe_path;
+  document.getElementById('wizGameName').value = g.name;
+}
+
+function showWizError(msg) {
+  const box = document.getElementById('wizErrBox');
+  if (!msg) { box.style.display = 'none'; box.textContent = ''; }
+  else { box.style.display = 'block'; box.textContent = msg; }
+}
+
+function renderWizState(w) {
+  if (!w) return;
+  wizState = w;
+  if (w.scanned && w.globals) {
+    document.getElementById('wizGlobalsPill').textContent =
+      `Scanned ${w.process} • FName=${w.globals.fname_pool_rva} • GObj=${w.globals.guobject_array_rva} • GWorld=${w.globals.gworld_rva}`;
+  }
+  document.getElementById('wizBtnEmpty').className = 'btn ' + (w.has_empty ? 'success' : '');
+  document.getElementById('wizBtnArmed').className = 'btn ' + (w.has_armed ? 'success' : '');
+  document.getElementById('wizBtnShot').className = 'btn ' + (w.has_shot ? 'success' : '');
+
+  const detRow = document.getElementById('wizDetectedRow');
+  if (w.detected) {
+    const d = w.detected;
+    detRow.style.display = 'flex';
+    detRow.innerHTML = `
+      <span class="meta-pill mcu">Left: ${escapeHtml(d.left_controller || '(direct)')}</span>
+      <span class="meta-pill mcu">Right: ${escapeHtml(d.right_controller || '(direct)')}</span>
+      <span class="meta-pill mcu">Weapon: ${escapeHtml(d.weapon || '?')}</span>
+      <span class="meta-pill">Equipped: ${escapeHtml(d.equipped)}</span>
+      <span class="meta-pill">Ammo: ${escapeHtml(d.ammo)}</span>
+      <span class="meta-pill">Type: ${escapeHtml(d.weapon_type)}</span>
+    `;
+  } else {
+    detRow.style.display = 'none';
+  }
+
+  const logBox = document.getElementById('wizLogBox');
+  if (w.logs && w.logs.length > 0) {
+    logBox.innerHTML = w.logs.map(l => `<div class="log-line"><span class="log-msg">${escapeHtml(l)}</span></div>`).join('');
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  if (w.generated_json) {
+    document.getElementById('wizJsonOutput').value = w.generated_json;
+  }
+}
+
+async function wizScanExe() {
+  showWizError('');
+  const exe_path = document.getElementById('wizExePath').value.trim();
+  const name = document.getElementById('wizGameName').value.trim();
+  const author = document.getElementById('wizAuthor').value.trim();
+  if (!exe_path) { showWizError('Select a Steam UE4 game or enter the path to *-Win64-Shipping.exe.'); return; }
+  const btn = document.getElementById('wizScanBtn');
+  btn.disabled = true;
+  btn.textContent = 'Scanning binary…';
+  try {
+    const res = await fetch('/api/v1/games/wizard/scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exe_path, name, author })
+    });
+    const data = await res.json();
+    if (!data.ok) showWizError(data.error || 'Scan failed');
+    else renderWizState(data);
+  } catch (e) {
+    showWizError('Scan error: ' + e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Step 1: Scan .exe for UE4 Globals';
+  }
+}
+
+async function wizTakeSnapshot(step) {
+  showWizError('');
+  const useDelay = document.getElementById('wizDelay5s').checked;
+  const cdPill = document.getElementById('wizCountdownPill');
+  if (useDelay) {
+    cdPill.style.display = 'inline-block';
+    for (let s = 5; s >= 1; s--) {
+      cdPill.textContent = `Capturing '${step}' in ${s}s…`;
+      playBeep(520, 70);
+      await new Promise(r => setTimeout(r, 1000));
+    }
+    cdPill.textContent = 'Capturing now!';
+  }
+
+  const label = step === 'extra' ? document.getElementById('wizExtraLabel').value.trim() : 'Pistol';
+  const preset = step === 'extra' ? document.getElementById('wizExtraPreset').value : 'pistol';
+
+  try {
+    const res = await fetch('/api/v1/games/wizard/snapshot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ step, label, preset })
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      playBeep(240, 250);
+      showWizError(data.error || 'Snapshot failed');
+    } else {
+      playBeep(980, 180);
+      renderWizState(data);
+    }
+  } catch (e) {
+    showWizError('Snapshot error: ' + e);
+  } finally {
+    cdPill.style.display = 'none';
+  }
+}
+
+async function wizSaveLocal() {
+  showWizError('');
+  const raw = document.getElementById('wizJsonOutput').value.trim();
+  if (!raw) { showWizError('No plugin JSON generated yet. Complete Step 1 + Snapshots first.'); return; }
+  const res = await fetch('/api/v1/games/wizard/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: wizState.id || '', json: raw })
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    showWizError(data.error || 'Failed saving plugin');
+  } else {
+    if (data.games) renderGamesStatus(data.games);
+    const pbox = document.getElementById('wizPublishBox');
+    pbox.style.display = 'block';
+    pbox.innerHTML = `<strong>Saved &amp; enabled!</strong> Plugin written to <span class="code-inline">${escapeHtml(data.saved_path)}</span> and added to the Games cards above.`;
+  }
+}
+
+async function wizPublishGithub() {
+  showWizError('');
+  const raw = document.getElementById('wizJsonOutput').value.trim();
+  if (!raw) { showWizError('No plugin JSON generated yet. Complete Step 1 + Snapshots first.'); return; }
+  const id = wizState.id || 'my_game';
+  const name = wizState.name || document.getElementById('wizGameName').value.trim() || id;
+  const res = await fetch('/api/v1/games/wizard/publish', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, name, json: raw })
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    showWizError(data.error || 'Publish failed');
+  } else {
+    if (data.games) renderGamesStatus(data.games);
+    const pbox = document.getElementById('wizPublishBox');
+    pbox.style.display = 'block';
+    pbox.innerHTML = `
+      <strong>Opened GitHub Publish Page in your browser!</strong><br/>
+      1. Your plugin JSON was saved locally (<span class="code-inline">${escapeHtml(data.saved_path)}</span>) and pre-filled on GitHub.<br/>
+      2. Click <strong>Commit changes / Propose new file</strong> on GitHub to create the plugin file.<br/>
+      3. Then add <span class="code-inline">"${escapeHtml(id)}.json"</span> to <a href="${escapeHtml(data.catalog_url)}" target="_blank" style="color:#67e8f9;">plugins/catalog.json</a> so every user worldwide gets it when clicking <strong>Refresh Plugins from GitHub</strong>!
+    `;
+  }
+}
+
+function copyWizardJson(btn) {
+  const txt = document.getElementById('wizJsonOutput').value;
+  if (txt) copyLiteral(txt, btn);
+}
 </script>
 </body>
 </html>

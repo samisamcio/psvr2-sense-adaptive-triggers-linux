@@ -53,6 +53,7 @@ Switch to the **Games** tab to:
 - Click **Refresh Plugins from GitHub** to pull the latest official & community JSON plugins from [`plugins/catalog.json`](plugins/catalog.json) without updating the AppImage!
 - Click **Grant Memory Read Permission (One-Click)** (native desktop password prompt via `pkexec`) to enable zero-mod Unreal Engine memory plugins like **STRIDE VR**.
 - Click **Auto-Install Mod (One-Click)** on native mod plugins like **SUPERHOT VR** (auto-detects your Steam library, installs MelonLoader + portable `.NET 6` + the mod `.dll` automatically!).
+- Use the built-in **UE4 Plugin Creator Wizard** (pick `.exe` → 3 live snapshots with 5s VR countdown → auto Memory Diff → **Save Locally** or **Publish to GitHub** in one click!) to add new Unreal Engine 4 VR games with zero coding!
 - Toggle **Universal OpenXR Smart Mode** for any other OpenXR VR game.
 
 Want to add a new VR game? Anyone can contribute a 30-line JSON plugin via Pull Request — see **[docs/PLUGIN_GUIDE.md](docs/PLUGIN_GUIDE.md)**!

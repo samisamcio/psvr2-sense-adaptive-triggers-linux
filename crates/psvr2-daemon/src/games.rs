@@ -241,6 +241,35 @@ impl GamesManager {
         Ok(msg)
     }
 
+    pub fn reload_local_plugins(&self) {
+        let reloaded = load_all_local_plugins();
+        let mut inner = self.inner.lock().unwrap();
+        inner.plugins = reloaded;
+        let enabled_snapshot = inner.enabled_mem_ids.clone();
+        let plugins_snapshot: Vec<(String, String)> = inner
+            .plugins
+            .iter()
+            .filter_map(|p| match p {
+                GamePlugin::Ue4Memory(u) => Some((u.id.clone(), u.process.clone())),
+                _ => None,
+            })
+            .collect();
+        for (id, proc_name) in plugins_snapshot {
+            let en = enabled_snapshot.contains(&id);
+            inner
+                .mem_runtime
+                .entry(id)
+                .or_insert_with(|| MemPluginRuntime {
+                    state_text: if en {
+                        format!("Waiting for {proc_name}...")
+                    } else {
+                        "Disabled".to_string()
+                    },
+                    ..Default::default()
+                });
+        }
+    }
+
     /// Runs native desktop `pkexec` password prompt to configure `kernel.yama.ptrace_scope = 0` persistently.
     pub fn grant_ptrace_via_pkexec(&self) -> Result<String, String> {
         let out = Command::new("pkexec")
@@ -831,7 +860,7 @@ fn unzip_to(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
 // Steam Library Auto-Discovery
 // -----------------------------------------------------------------------------
 
-fn discover_steam_common_dirs() -> Vec<PathBuf> {
+pub fn discover_steam_common_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let Some(home) = home_dir() else { return dirs };
 
@@ -921,7 +950,7 @@ fn xdg_config_home() -> Option<PathBuf> {
         .or_else(|| home_dir().map(|h| h.join(".config")))
 }
 
-fn user_plugins_dir() -> Option<PathBuf> {
+pub fn user_plugins_dir() -> Option<PathBuf> {
     xdg_config_home().map(|c| c.join("psvr2-triggers/plugins"))
 }
 

@@ -3,6 +3,7 @@
 mod games;
 mod http;
 mod udp_api;
+mod wizard_api;
 mod ws;
 
 use std::env;
@@ -68,6 +69,7 @@ fn main() {
     let manager = Arc::new(Mutex::new(ControllerManager::new(config)));
     let ws_hub = WsHub::new();
     let games_mgr = games::GamesManager::new(Arc::clone(&manager), ws_hub.clone());
+    let wizard_mgr = Arc::new(wizard_api::WizardManager::new());
 
     // Background Bluetooth hotplug watcher (rescans /sys/class/hidraw every 2s).
     {
@@ -103,7 +105,7 @@ fn main() {
         eprintln!("[udp-api] WARNING: could not bind udp://{udp_bind}: {e}");
     }
 
-    if let Err(e) = http::run_http_server(&http_bind, manager, ws_hub, games_mgr) {
+    if let Err(e) = http::run_http_server(&http_bind, manager, ws_hub, games_mgr, wizard_mgr) {
         eprintln!("[api] Fatal error binding http://{http_bind}: {e}");
         std::process::exit(1);
     }

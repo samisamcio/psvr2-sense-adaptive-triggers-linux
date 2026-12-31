@@ -6,7 +6,22 @@ That means **anyone** can add support for a new VR game with a single small `.js
 
 ---
 
-## Plugin Type 1: Zero-Mod Unreal Engine 4 Plugin (`ue4_memory`)
+## Easiest Way: Built-in UE4 Plugin Creator Wizard (No Terminal Required!)
+
+Open **`PSVR2-Triggers-x86_64.AppImage`** → **Games** tab → **UE4 Plugin Creator Wizard**:
+
+1. Click **Scan Steam UE4 Games** (or paste the path to any `*-Win64-Shipping.exe`) and click **Step 1: Scan .exe for UE4 Globals**.
+2. Launch the game in VR and enter a playable level (keep the 5-second countdown + audio beep enabled so you don't need to take off your headset):
+   - Click **1. Snapshot Empty Hands** while holding nothing.
+   - Click **2. Snapshot Holding Weapon** while holding a gun.
+   - Click **3. Snapshot After 1 Shot (Ammo)** after firing 1 bullet.
+   - *(Optional)* Switch to a Shotgun / SMG / Bow and click **+ Record Weapon Variant**.
+3. The live Memory Diff automatically detects controller, weapon, equipped, ammo, and weapon-type fields and generates the complete `.json` plugin.
+4. Click **Done — Save & Enable Locally** to test immediately, or click **Publish to GitHub (Share with Everyone)** to open a pre-filled GitHub Create File / Pull Request page in your browser!
+
+---
+
+## Manual CLI Workflow: Zero-Mod Unreal Engine 4 Plugin (`ue4_memory`)
 
 Works on singleplayer **Unreal Engine 4.25–4.27** VR games without modifying any game files or injecting DLLs. The AppImage reads live UE4 reflection (`FNamePool`, `GWorld`, `UClass -> FProperty`) read-only via Linux `process_vm_readv`.
 
