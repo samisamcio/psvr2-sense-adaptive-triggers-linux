@@ -29,8 +29,13 @@ pub const DS_OUTPUT_TAG: u8 = 0x10;
 
 /// Adaptive trigger enable bit in `valid_flag0` for BOTH Left (`0E45`) and Right (`0E46`) Sense.
 pub const SENSE_VALID_FLAG0_TRIGGER_ENABLE: u8 = 0x04;
+/// Rumble / LRA haptic motor enable bits in `valid_flag0` (`COMPATIBLE_VIBRATION | HAPTICS_SELECT`).
+/// Leaves trigger motor (`0x04`) and `valid_flag1` (Monado IR LEDs) completely untouched.
+pub const SENSE_VALID_FLAG0_RUMBLE_ENABLE: u8 = 0x03;
 
 pub const OFFSET_VALID_FLAG0: usize = 3;
+pub const OFFSET_MOTOR_RIGHT: usize = 5;
+pub const OFFSET_MOTOR_LEFT: usize = 6;
 pub const OFFSET_SENSE_TRIGGER: usize = 7;
 pub const OFFSET_CRC32: usize = 74;
 
@@ -94,6 +99,29 @@ pub fn build_sense_bt_trigger_report(
     buf
 }
 
+/// Builds a signed 78-byte Bluetooth HID output report (`0x31`) for a PSVR2 Sense controller
+/// (Left or Right), updating ONLY the haptic/rumble motor (`valid_flag0 = 0x03`) without
+/// touching the active adaptive trigger effect or Monado's IR tracking LEDs (`valid_flag1 = 0x00`).
+pub fn build_sense_bt_haptic_report(
+    intensity: u8,
+    seq: u8,
+) -> [u8; BT_OUTPUT_REPORT_LEN] {
+    let mut buf = [0u8; BT_OUTPUT_REPORT_LEN];
+
+    buf[0] = BT_REPORT_ID_OUTPUT;
+    buf[1] = (seq & 0x0F) << 4;
+    buf[2] = DS_OUTPUT_TAG;
+    buf[OFFSET_VALID_FLAG0] = SENSE_VALID_FLAG0_RUMBLE_ENABLE;
+    // buf[4] (valid_flag1) stays 0x00 so Monado's IR tracking LEDs stay untouched.
+    buf[OFFSET_MOTOR_RIGHT] = intensity;
+    buf[OFFSET_MOTOR_LEFT] = intensity;
+
+    let crc = crc32_bt_output(&buf[..OFFSET_CRC32]);
+    buf[OFFSET_CRC32..OFFSET_CRC32 + 4].copy_from_slice(&crc.to_le_bytes());
+
+    buf
+}
+
 /// Formats a byte slice as space-separated uppercase hex.
 pub fn format_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 3);
@@ -130,6 +158,22 @@ mod tests {
         assert_eq!(pkt[9], 0x00);
         assert_eq!(pkt[10], 0x07);
 
+        let expected_crc = crc32_bt_output(&pkt[..74]);
+        let stored_crc = u32::from_le_bytes([pkt[74], pkt[75], pkt[76], pkt[77]]);
+        assert_eq!(stored_crc, expected_crc);
+    }
+
+    #[test]
+    fn sense_haptic_report_flags_03_and_crc() {
+        let pkt = build_sense_bt_haptic_report(220, 5);
+        assert_eq!(pkt.len(), 78);
+        assert_eq!(pkt[0], 0x31);
+        assert_eq!(pkt[1], 0x50);
+        assert_eq!(pkt[2], 0x10);
+        assert_eq!(pkt[3], 0x03);
+        assert_eq!(pkt[4], 0x00); // Monado-safe
+        assert_eq!(pkt[5], 220);
+        assert_eq!(pkt[6], 220);
         let expected_crc = crc32_bt_output(&pkt[..74]);
         let stored_crc = u32::from_le_bytes([pkt[74], pkt[75], pkt[76], pkt[77]]);
         assert_eq!(stored_crc, expected_crc);

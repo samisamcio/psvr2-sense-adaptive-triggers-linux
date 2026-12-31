@@ -17,10 +17,11 @@ use std::thread;
 use std::time::Duration;
 
 use psvr2_core::json::{self, JsonValue, escape_json_str};
-use psvr2_core::{ControllerManager, Hand, TriggerEffect};
+use psvr2_core::{pulse_haptic_async, ControllerManager, Hand, TriggerEffect};
 use psvr2_memwatch::plugin::{
-    CapturedLiveWeapon, GamePlugin, NativeModPlugin, capture_live_unity_weapon,
-    capture_live_weapon, evaluate_ue4_plugin_pawn, evaluate_unity_plugin,
+    CapturedLiveWeapon, GamePlugin, HandRecoilState, NativeModPlugin, PluginHandEval,
+    capture_live_unity_weapon, capture_live_weapon, evaluate_ue4_plugin_pawn,
+    evaluate_unity_plugin_stateful,
 };
 use psvr2_memwatch::proc_mem::ProcMem;
 use psvr2_memwatch::ue4::Ue4Reader;
@@ -768,6 +769,8 @@ fn spawn_memory_plugins_worker(gm: Arc<GamesManager>) {
 
                         let mut last_left: Option<TriggerEffect> = None;
                         let mut last_right: Option<TriggerEffect> = None;
+                        let mut recoil_l = HandRecoilState::default();
+                        let mut recoil_r = HandRecoilState::default();
                         let mut live_plugin = plugin.clone();
                         let mut seen_ver = gm.inner.lock().unwrap().config_version;
 
@@ -803,31 +806,38 @@ fn spawn_memory_plugins_worker(gm: Arc<GamesManager>) {
                                 continue;
                             };
 
-                            let (left_eff, left_lbl, left_cls, right_eff, right_lbl, right_cls) = if pawn < 0x10000 {
-                                (
-                                    TriggerEffect::Off,
-                                    "In menu / loading -> Off".to_string(),
-                                    String::new(),
-                                    TriggerEffect::Off,
-                                    "In menu / loading -> Off".to_string(),
-                                    String::new(),
-                                )
+                            let (l_eval, r_eval) = if pawn < 0x10000 {
+                                let idle = PluginHandEval {
+                                    effect: TriggerEffect::Off,
+                                    label: "In menu / loading -> Off".to_string(),
+                                    object_class: String::new(),
+                                    recoil_ammo: None,
+                                    recoil_ptr: None,
+                                    haptic_pulse: None,
+                                };
+                                (idle.clone(), idle)
                             } else {
-                                let (l, r) = evaluate_ue4_plugin_pawn(&mut ue, &live_plugin, pawn);
-                                (l.effect, l.label, l.object_class, r.effect, r.label, r.object_class)
+                                evaluate_ue4_plugin_pawn(&mut ue, &live_plugin, pawn)
                             };
+
+                            if let Some(p) = recoil_l.check_firearm_recoil(&l_eval) {
+                                pulse_haptic_async(Arc::clone(&gm.manager), Hand::Left, p.intensity, p.duration_ms, format!("{}-recoil", live_plugin.id));
+                            }
+                            if let Some(p) = recoil_r.check_firearm_recoil(&r_eval) {
+                                pulse_haptic_async(Arc::clone(&gm.manager), Hand::Right, p.intensity, p.duration_ms, format!("{}-recoil", live_plugin.id));
+                            }
 
                             apply_hand_evals(
                                 &gm,
                                 &live_plugin.id,
                                 &mut last_left,
                                 &mut last_right,
-                                left_eff,
-                                left_lbl,
-                                left_cls,
-                                right_eff,
-                                right_lbl,
-                                right_cls,
+                                l_eval.effect,
+                                l_eval.label,
+                                l_eval.object_class,
+                                r_eval.effect,
+                                r_eval.label,
+                                r_eval.object_class,
                             );
                             thread::sleep(Duration::from_millis(25));
                         }
@@ -864,6 +874,8 @@ fn spawn_memory_plugins_worker(gm: Arc<GamesManager>) {
 
                         let mut last_left: Option<TriggerEffect> = None;
                         let mut last_right: Option<TriggerEffect> = None;
+                        let mut recoil_l = HandRecoilState::default();
+                        let mut recoil_r = HandRecoilState::default();
                         let mut live_plugin = plugin.clone();
                         let mut seen_ver = gm.inner.lock().unwrap().config_version;
 
@@ -894,7 +906,20 @@ fn spawn_memory_plugins_worker(gm: Arc<GamesManager>) {
                                 }
                             }
 
-                            let (l, r) = evaluate_unity_plugin(&mut ur, &live_plugin);
+                            let (l, r) = evaluate_unity_plugin_stateful(
+                                &mut ur,
+                                &live_plugin,
+                                &mut recoil_l,
+                                &mut recoil_r,
+                            );
+
+                            if let Some(p) = recoil_l.check_firearm_recoil(&l) {
+                                pulse_haptic_async(Arc::clone(&gm.manager), Hand::Left, p.intensity, p.duration_ms, format!("{}-recoil", live_plugin.id));
+                            }
+                            if let Some(p) = recoil_r.check_firearm_recoil(&r) {
+                                pulse_haptic_async(Arc::clone(&gm.manager), Hand::Right, p.intensity, p.duration_ms, format!("{}-recoil", live_plugin.id));
+                            }
+
                             apply_hand_evals(
                                 &gm,
                                 &live_plugin.id,

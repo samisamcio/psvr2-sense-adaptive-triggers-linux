@@ -3,6 +3,7 @@
   "repo": "samisamcio/psvr2-sense-adaptive-triggers-linux",
   "branch": "main",
   "plugins": [
+    "blade_and_sorcery.json",
     "boneworks.json",
     "stride_vr.json",
     "stride_fates.json",

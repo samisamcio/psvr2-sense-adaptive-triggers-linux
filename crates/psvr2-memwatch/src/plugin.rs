@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use psvr2_core::TriggerEffect;
 use psvr2_core::json::{self, JsonValue, escape_json_str};
@@ -68,6 +69,7 @@ pub struct UnityHandMapping {
     pub is_automatic_field: Option<String>,
     pub rpm_field: Option<String>,
     pub muzzle_velocity_field: Option<String>,
+    pub preset_engine: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -329,6 +331,7 @@ fn parse_unity_plugin(root: &JsonValue) -> Result<UnityMemoryPlugin, String> {
         is_automatic_field: opt_str(u, "is_automatic_field"),
         rpm_field: opt_str(u, "rpm_field"),
         muzzle_velocity_field: opt_str(u, "muzzle_velocity_field"),
+        preset_engine: opt_str(u, "preset_engine"),
     };
 
     let mut profiles = BTreeMap::new();
@@ -387,11 +390,108 @@ fn parse_native_mod_plugin(root: &JsonValue) -> Result<NativeModPlugin, String> 
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HapticPulse {
+    pub intensity: u8,
+    pub duration_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginHandEval {
     pub effect: TriggerEffect,
     pub label: String,
     pub object_class: String,
+    pub recoil_ammo: Option<i32>,
+    pub recoil_ptr: Option<u64>,
+    pub haptic_pulse: Option<HapticPulse>,
+}
+
+/// Tracks per-hand state between polls so any UE4 or Unity plugin can trigger
+/// crisp dynamic recoil / bow-release / spell-cast / melee-impact haptic pulses!
+#[derive(Debug, Clone, Default)]
+pub struct HandRecoilState {
+    pub last_class: String,
+    pub last_ammo: Option<i32>,
+    pub last_ptr: Option<u64>,
+    pub last_pull_ratio: f32,
+    pub last_spell_charge: f32,
+    pub last_spell_id: String,
+    pub last_spell_active: bool,
+    pub last_penetrating: bool,
+    pub last_parry: bool,
+    pub last_speed: f32,
+    pub last_pulse_ms: u64,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+impl HandRecoilState {
+    /// Detects firearm shots (ammo drop or chambered cartridge cycle) and returns a scaled recoil pulse.
+    pub fn check_firearm_recoil(&mut self, eval: &PluginHandEval) -> Option<HapticPulse> {
+        // Explicit pulse already computed by specialized engine (e.g. Blade & Sorcery)
+        if let Some(p) = eval.haptic_pulse {
+            return Some(p);
+        }
+
+        let same_cls = !eval.object_class.is_empty() && eval.object_class == self.last_class;
+        let mut fired = false;
+
+        if same_cls {
+            if let (Some(prev), Some(cur)) = (self.last_ammo, eval.recoil_ammo) {
+                if prev > cur && (prev - cur) <= 5 {
+                    fired = true;
+                }
+            }
+            if let (Some(prev_p), Some(cur_p)) = (self.last_ptr, eval.recoil_ptr) {
+                // Chambered cartridge pointer changed (e.g. BONEWORKS cycled next round or fired last round)
+                if prev_p != 0 && cur_p != prev_p {
+                    fired = true;
+                }
+            }
+        }
+
+        self.last_class = eval.object_class.clone();
+        self.last_ammo = eval.recoil_ammo;
+        self.last_ptr = eval.recoil_ptr;
+
+        if !fired {
+            return None;
+        }
+        let now = now_ms();
+        if now.saturating_sub(self.last_pulse_ms) < 45 {
+            return None;
+        }
+        self.last_pulse_ms = now;
+
+        // Scale recoil kick to the weapon's configured trigger force/mode!
+        let pulse = match &eval.effect {
+            TriggerEffect::Weapon { strength, .. } => {
+                if *strength >= 7 {
+                    HapticPulse { intensity: 255, duration_ms: 105 } // Shotgun / Heavy Rifle
+                } else if *strength >= 5 {
+                    HapticPulse { intensity: 220, duration_ms: 80 }  // Heavy Pistol / Semi Rifle
+                } else {
+                    HapticPulse { intensity: 185, duration_ms: 55 }  // Pistol
+                }
+            }
+            TriggerEffect::Vibration { amplitude, frequency, .. } => {
+                if *frequency <= 28 {
+                    HapticPulse { intensity: 215, duration_ms: 60 }  // Assault Rifle full-auto
+                } else {
+                    HapticPulse { intensity: 155 + (*amplitude * 8).min(60), duration_ms: 40 } // SMG
+                }
+            }
+            TriggerEffect::Bow { .. } => HapticPulse { intensity: 225, duration_ms: 80 },
+            TriggerEffect::Off => HapticPulse { intensity: 195, duration_ms: 65 }, // Last shot in mag!
+            _ => HapticPulse { intensity: 180, duration_ms: 60 },
+        };
+        Some(pulse)
+    }
 }
 
 fn read_bool_prop(ue: &mut Ue4Reader, obj: u64, name: &str) -> Option<bool> {
@@ -449,6 +549,9 @@ fn evaluate_ue4_plugin_hand(
             effect: TriggerEffect::Off,
             label: "No controller -> Off".to_string(),
             object_class: String::new(),
+            recoil_ammo: None,
+            recoil_ptr: None,
+            haptic_pulse: None,
         };
     }
 
@@ -461,6 +564,9 @@ fn evaluate_ue4_plugin_hand(
             effect: TriggerEffect::Off,
             label: "Empty hand -> Off".to_string(),
             object_class: String::new(),
+            recoil_ammo: None,
+            recoil_ptr: None,
+            haptic_pulse: None,
         };
     };
 
@@ -475,6 +581,9 @@ fn evaluate_ue4_plugin_hand(
                 effect: TriggerEffect::Off,
                 label: "Holstered / Empty hand -> Off".to_string(),
                 object_class: obj_cls,
+                recoil_ammo: None,
+                recoil_ptr: None,
+                haptic_pulse: None,
             };
         }
     }
@@ -518,6 +627,9 @@ fn evaluate_ue4_plugin_hand(
             effect: TriggerEffect::Off,
             label: format!("Non-weapon [{obj_cls}] -> Off"),
             object_class: obj_cls,
+            recoil_ammo: None,
+            recoil_ptr: None,
+            haptic_pulse: None,
         };
     }
 
@@ -529,6 +641,9 @@ fn evaluate_ue4_plugin_hand(
                     effect: TriggerEffect::Off,
                     label: format!("EMPTY [{obj_cls}] ({a}{max_str}) -> Off"),
                     object_class: obj_cls,
+                    recoil_ammo: Some(a),
+                    recoil_ptr: None,
+                    haptic_pulse: None,
                 };
             }
         }
@@ -550,6 +665,9 @@ fn evaluate_ue4_plugin_hand(
             chosen.effect.mode_name()
         ),
         object_class: obj_cls,
+        recoil_ammo: ammo,
+        recoil_ptr: None,
+        haptic_pulse: None,
     }
 }
 
@@ -828,12 +946,38 @@ pub fn evaluate_unity_plugin(
     ur: &mut UnityReader,
     plugin: &UnityMemoryPlugin,
 ) -> (PluginHandEval, PluginHandEval) {
+    let mut sl = HandRecoilState::default();
+    let mut sr = HandRecoilState::default();
+    evaluate_unity_plugin_stateful(ur, plugin, &mut sl, &mut sr)
+}
+
+/// Stateful Unity evaluator supporting specialized multi-system games (e.g. Blade & Sorcery
+/// Bow + Spells + Melee Weight + Impact/Release Recoil) AND generic Unity JSON plugins.
+pub fn evaluate_unity_plugin_stateful(
+    ur: &mut UnityReader,
+    plugin: &UnityMemoryPlugin,
+    state_l: &mut HandRecoilState,
+    state_r: &mut HandRecoilState,
+) -> (PluginHandEval, PluginHandEval) {
+    if plugin
+        .unity
+        .preset_engine
+        .as_deref()
+        .map(|s| s.eq_ignore_ascii_case("blade_and_sorcery"))
+        .unwrap_or(false)
+    {
+        return evaluate_blade_and_sorcery(ur, plugin, state_l, state_r);
+    }
+
     let (left_gun, right_gun, root_found) = resolve_unity_hand_weapons(ur, plugin);
     if !root_found {
         let idle = PluginHandEval {
             effect: TriggerEffect::Off,
             label: "In menu / loading -> Off".to_string(),
             object_class: String::new(),
+            recoil_ammo: None,
+            recoil_ptr: None,
+            haptic_pulse: None,
         };
         return (idle.clone(), idle);
     }
@@ -841,6 +985,458 @@ pub fn evaluate_unity_plugin(
         evaluate_unity_weapon_obj(ur, plugin, left_gun),
         evaluate_unity_weapon_obj(ur, plugin, right_gun),
     )
+}
+
+fn evaluate_blade_and_sorcery(
+    ur: &mut UnityReader,
+    plugin: &UnityMemoryPlugin,
+    state_l: &mut HandRecoilState,
+    state_r: &mut HandRecoilState,
+) -> (PluginHandEval, PluginHandEval) {
+    let idle = PluginHandEval {
+        effect: TriggerEffect::Off,
+        label: "In menu / loading -> Off".to_string(),
+        object_class: String::new(),
+        recoil_ammo: None,
+        recoil_ptr: None,
+        haptic_pulse: None,
+    };
+
+    let Ok(Some(ci)) = ur.find_class(&plugin.unity.assembly, &plugin.unity.root_class) else {
+        return (idle.clone(), idle);
+    };
+    let Ok(Some(player)) = ur.read_static_ptr(&ci, &plugin.unity.root_static_field) else {
+        return (idle.clone(), idle);
+    };
+
+    let left_rh = ur
+        .follow_chain(player, &["handLeft".into(), "ragdollHand".into()])
+        .ok()
+        .flatten();
+    let right_rh = ur
+        .follow_chain(player, &["handRight".into(), "ragdollHand".into()])
+        .ok()
+        .flatten();
+
+    // Pre-check if either hand holds a Bow so both hands feel synchronized draw + release snap!
+    let left_bow_pull = left_rh.and_then(|rh| read_bs_bow_pull(ur, rh));
+    let right_bow_pull = right_rh.and_then(|rh| read_bs_bow_pull(ur, rh));
+
+    let l_eval = evaluate_bs_hand(ur, plugin, left_rh, right_bow_pull, state_l);
+    let r_eval = evaluate_bs_hand(ur, plugin, right_rh, left_bow_pull, state_r);
+    (l_eval, r_eval)
+}
+
+fn read_bs_bow_pull(ur: &mut UnityReader, rh: u64) -> Option<f32> {
+    let item = ur
+        .follow_chain(rh, &["grabbedHandle".into(), "item".into()])
+        .ok()
+        .flatten()?;
+    let bow_str = ur.read_field_ptr(item, "bowString").ok().flatten()?;
+    let pull = ur
+        .read_field_f32(bow_str, "previousPullRatio")
+        .ok()
+        .flatten()
+        .unwrap_or(0.0);
+    Some(pull.clamp(0.0, 1.0))
+}
+
+fn bs_profile_effect(plugin: &UnityMemoryPlugin, key: &str, fallback: TriggerEffect) -> (String, TriggerEffect) {
+    if let Some(entry) = plugin.profiles.get(key) {
+        (entry.label.clone(), entry.effect.clone())
+    } else {
+        (key.to_string(), fallback)
+    }
+}
+
+fn evaluate_bs_hand(
+    ur: &mut UnityReader,
+    plugin: &UnityMemoryPlugin,
+    rh_opt: Option<u64>,
+    other_hand_bow_pull: Option<f32>,
+    st: &mut HandRecoilState,
+) -> PluginHandEval {
+    let Some(rh) = rh_opt else {
+        return PluginHandEval {
+            effect: TriggerEffect::Off,
+            label: "Empty hand -> Off".to_string(),
+            object_class: String::new(),
+            recoil_ammo: None,
+            recoil_ptr: None,
+            haptic_pulse: None,
+        };
+    };
+
+    let now = now_ms();
+    let handle = ur.read_field_ptr(rh, "grabbedHandle").ok().flatten();
+    let item = handle.and_then(|h| ur.read_field_ptr(h, "item").ok().flatten());
+    let handle_cls = handle
+        .and_then(|h| ur.object_class_name(h).ok())
+        .unwrap_or_default();
+
+    // 1) BOW & ARROW (holding Bow OR grabbing its BowString/Arrow while other hand holds Bow!)
+    let own_bow_str = item.and_then(|it| ur.read_field_ptr(it, "bowString").ok().flatten());
+    let is_drawing_string = other_hand_bow_pull.is_some()
+        && (handle_cls.to_ascii_lowercase().contains("bow")
+            || handle_cls.to_ascii_lowercase().contains("string")
+            || other_hand_bow_pull.unwrap_or(0.0) > 0.05);
+
+    if own_bow_str.is_some() || is_drawing_string {
+        let pull = own_bow_str
+            .and_then(|bs| ur.read_field_f32(bs, "previousPullRatio").ok().flatten())
+            .or(other_hand_bow_pull)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+
+        let mut pulse = None;
+        // Crisp bowstring snap recoil when arrow is released!
+        if st.last_pull_ratio >= 0.25 && pull < 0.12 && now.saturating_sub(st.last_pulse_ms) >= 120 {
+            pulse = Some(HapticPulse {
+                intensity: (185.0 + st.last_pull_ratio * 70.0).clamp(185.0, 255.0) as u8,
+                duration_ms: 80,
+            });
+            st.last_pulse_ms = now;
+        } else if pull >= 0.82 && now.saturating_sub(st.last_pulse_ms) >= 180 {
+            // Subtle full-draw bowstring tension tremor
+            pulse = Some(HapticPulse {
+                intensity: 75,
+                duration_ms: 25,
+            });
+            st.last_pulse_ms = now;
+        }
+        st.last_pull_ratio = pull;
+
+        let (lbl, base_eff) = bs_profile_effect(
+            plugin,
+            "bow",
+            TriggerEffect::Bow {
+                start_position: 1,
+                end_position: 7,
+                strength: 7,
+                snap_force: 7,
+            },
+        );
+        // Dynamically scale bow draw strength with live string pull ratio!
+        let dyn_eff = match base_eff {
+            TriggerEffect::Bow {
+                start_position,
+                end_position,
+                strength,
+                snap_force,
+            } => {
+                let min_s = 2u8;
+                let max_s = strength.max(3);
+                let cur_s = min_s + (((max_s - min_s) as f32) * pull).round() as u8;
+                TriggerEffect::Bow {
+                    start_position,
+                    end_position,
+                    strength: cur_s.clamp(1, 8),
+                    snap_force: snap_force.clamp(1, 8),
+                }
+            }
+            other => other,
+        };
+        return PluginHandEval {
+            effect: dyn_eff.clone(),
+            label: format!("{lbl} ({:.0}% draw) -> {}", pull * 100.0, dyn_eff.mode_name()),
+            object_class: "Bow".to_string(),
+            recoil_ammo: None,
+            recoil_ptr: None,
+            haptic_pulse: pulse,
+        };
+    } else {
+        // Also catch arrow release when the drawing hand lets go of the bowstring handle!
+        if st.last_pull_ratio >= 0.25 && now.saturating_sub(st.last_pulse_ms) >= 120 {
+            let release_pulse = HapticPulse {
+                intensity: (185.0 + st.last_pull_ratio * 70.0).clamp(185.0, 255.0) as u8,
+                duration_ms: 80,
+            };
+            st.last_pulse_ms = now;
+            st.last_pull_ratio = 0.0;
+            return PluginHandEval {
+                effect: TriggerEffect::Off,
+                label: "Bow Released (Snap!) -> Off".to_string(),
+                object_class: String::new(),
+                recoil_ammo: None,
+                recoil_ptr: None,
+                haptic_pulse: Some(release_pulse),
+            };
+        }
+        st.last_pull_ratio = 0.0;
+    }
+
+    // 2) MAGIC / SPELLS (RagdollHand.caster -> SpellCaster)
+    if let Some(caster) = ur.read_field_ptr(rh, "caster").ok().flatten() {
+        let is_firing = ur.read_field_bool(caster, "isFiring").ok().flatten().unwrap_or(false);
+        let is_spraying = ur.read_field_bool(caster, "isSpraying").ok().flatten().unwrap_or(false);
+        let is_merging = ur.read_field_bool(caster, "isMerging").ok().flatten().unwrap_or(false);
+        let intensity = ur.read_field_f32(caster, "intensity").ok().flatten().unwrap_or(0.0).clamp(0.0, 1.0);
+
+        let spell_inst = ur.read_field_ptr(caster, "spellInstance").ok().flatten();
+        let spell_id = spell_inst
+            .and_then(|si| ur.read_field_string(si, "id").ok().flatten())
+            .unwrap_or_default();
+        let cur_charge = spell_inst
+            .and_then(|si| ur.read_field_f32(si, "currentCharge").ok().flatten())
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        let charge = intensity.max(cur_charge);
+        let active = is_firing || is_spraying || is_merging || charge > 0.08;
+
+        if active {
+            let sid_l = spell_id.to_ascii_lowercase();
+            let (prof_key, default_eff) = if is_merging {
+                (
+                    "spell_merge",
+                    TriggerEffect::Machine {
+                        start_position: 1,
+                        end_position: 9,
+                        amplitude_a: 6,
+                        amplitude_b: 7,
+                        frequency: 42,
+                        period: 4,
+                    },
+                )
+            } else if sid_l.contains("light") || sid_l.contains("electr") {
+                (
+                    "spell_lightning",
+                    TriggerEffect::Vibration {
+                        position: 1,
+                        amplitude: 7,
+                        frequency: 38,
+                    },
+                )
+            } else if sid_l.contains("grav") {
+                (
+                    "spell_gravity",
+                    TriggerEffect::Machine {
+                        start_position: 1,
+                        end_position: 9,
+                        amplitude_a: 4,
+                        amplitude_b: 7,
+                        frequency: 28,
+                        period: 5,
+                    },
+                )
+            } else {
+                (
+                    "spell_fire",
+                    TriggerEffect::SlopeFeedback {
+                        start_position: 1,
+                        end_position: 8,
+                        start_strength: 2,
+                        end_strength: 7,
+                    },
+                )
+            };
+
+            let (lbl, base_eff) = bs_profile_effect(plugin, prof_key, default_eff);
+            // Scale intensity dynamically with live charge!
+            let dyn_eff = match base_eff {
+                TriggerEffect::Vibration { position, amplitude, frequency } => TriggerEffect::Vibration {
+                    position,
+                    amplitude: (2 + (((amplitude.saturating_sub(2)) as f32) * charge).round() as u8).clamp(1, 8),
+                    frequency,
+                },
+                TriggerEffect::SlopeFeedback { start_position, end_position, start_strength, end_strength } => {
+                    let end_s = (start_strength + (((end_strength.saturating_sub(start_strength)) as f32) * charge).round() as u8).clamp(1, 8);
+                    TriggerEffect::SlopeFeedback {
+                        start_position,
+                        end_position,
+                        start_strength,
+                        end_strength: end_s,
+                    }
+                }
+                other => other,
+            };
+
+            // Continuous electric/merge crackle pulse while spraying/merging
+            let mut pulse = None;
+            if (is_spraying || is_merging) && now.saturating_sub(st.last_pulse_ms) >= 95 {
+                pulse = Some(HapticPulse {
+                    intensity: (130.0 + charge * 110.0).clamp(130.0, 240.0) as u8,
+                    duration_ms: 45,
+                });
+                st.last_pulse_ms = now;
+            }
+
+            st.last_spell_active = true;
+            st.last_spell_charge = st.last_spell_charge.max(charge);
+            st.last_spell_id = spell_id.clone();
+
+            return PluginHandEval {
+                effect: dyn_eff.clone(),
+                label: format!(
+                    "{lbl} [{spell_id} {:.0}%] -> {}",
+                    charge * 100.0,
+                    dyn_eff.mode_name()
+                ),
+                object_class: if spell_id.is_empty() { "Spell".to_string() } else { spell_id },
+                recoil_ammo: None,
+                recoil_ptr: None,
+                haptic_pulse: pulse,
+            };
+        } else if st.last_spell_active {
+            // Spell just cast / thrown -> fire strong cast recoil kick!
+            let was_charge = st.last_spell_charge;
+            let prev_id = st.last_spell_id.clone();
+            st.last_spell_active = false;
+            st.last_spell_charge = 0.0;
+            if was_charge >= 0.30 && now.saturating_sub(st.last_pulse_ms) >= 100 {
+                let is_grav = prev_id.to_ascii_lowercase().contains("grav");
+                let pulse = HapticPulse {
+                    intensity: if is_grav { 255 } else { (175.0 + was_charge * 80.0).clamp(175.0, 255.0) as u8 },
+                    duration_ms: if is_grav { 115 } else { 85 },
+                };
+                st.last_pulse_ms = now;
+                return PluginHandEval {
+                    effect: TriggerEffect::Off,
+                    label: format!("Cast {prev_id} (Recoil!) -> Off"),
+                    object_class: prev_id,
+                    recoil_ammo: None,
+                    recoil_ptr: None,
+                    haptic_pulse: Some(pulse),
+                };
+            }
+        }
+    }
+
+    // 3) MELEE WEAPONS & SHIELDS (RagdollHand.grabbedHandle.item -> Item)
+    if let Some(it) = item {
+        let data = ur.read_field_ptr(it, "data").ok().flatten();
+        let item_type = data
+            .and_then(|d| ur.read_field_i32(d, "type").ok().flatten())
+            .unwrap_or(0);
+        let item_id = data
+            .and_then(|d| ur.read_field_string(d, "id").ok().flatten())
+            .unwrap_or_else(|| "Item".to_string());
+        let mass = ur
+            .read_field_f32(it, "totalCombinedMass")
+            .ok()
+            .flatten()
+            .filter(|m| *m > 0.05)
+            .or_else(|| ur.read_field_f32(it, "orgMass").ok().flatten())
+            .unwrap_or(1.0);
+        let is_pen = ur.read_field_bool(it, "isPenetrating").ok().flatten().unwrap_or(false);
+        let parry = ur.read_field_bool(it, "parryActive").ok().flatten().unwrap_or(false);
+        let speed = ur
+            .read_field_vec3_mag(it, "lastLinearVelocity")
+            .ok()
+            .flatten()
+            .unwrap_or(0.0);
+
+        // ItemData.Type: 1 = Weapon, 6 = Shield
+        let mut pulse = None;
+        if item_type == 1 || item_type == 6 {
+            // Stab / Pierce impact recoil
+            if !st.last_penetrating && is_pen && now.saturating_sub(st.last_pulse_ms) >= 130 {
+                pulse = Some(HapticPulse {
+                    intensity: 245,
+                    duration_ms: 95,
+                });
+                st.last_pulse_ms = now;
+            }
+            // Sudden high-speed swing impact / clash recoil (velocity drops sharply from >= 4.2 m/s)
+            else if st.last_speed >= 4.2
+                && speed < st.last_speed * 0.48
+                && now.saturating_sub(st.last_pulse_ms) >= 150
+            {
+                let impact = (st.last_speed - speed).clamp(1.0, 12.0);
+                let inten = (155.0 + mass * 22.0 + impact * 8.0).clamp(170.0, 255.0) as u8;
+                let dur = (55.0 + mass * 14.0).clamp(60.0, 115.0) as u64;
+                pulse = Some(HapticPulse {
+                    intensity: inten,
+                    duration_ms: dur,
+                });
+                st.last_pulse_ms = now;
+            } else if !st.last_parry && parry && now.saturating_sub(st.last_pulse_ms) >= 140 {
+                pulse = Some(HapticPulse {
+                    intensity: 215,
+                    duration_ms: 75,
+                });
+                st.last_pulse_ms = now;
+            }
+        }
+        st.last_penetrating = is_pen;
+        st.last_parry = parry;
+        st.last_speed = speed;
+
+        if item_type == 6 {
+            let (lbl, eff) = bs_profile_effect(
+                plugin,
+                "shield",
+                TriggerEffect::Feedback { position: 3, strength: 5 },
+            );
+            return PluginHandEval {
+                effect: eff.clone(),
+                label: format!("{lbl} [{item_id}] -> {}", eff.mode_name()),
+                object_class: item_id,
+                recoil_ammo: None,
+                recoil_ptr: None,
+                haptic_pulse: pulse,
+            };
+        }
+        if item_type == 1 {
+            let (prof_key, fallback) = if mass >= 2.4 {
+                (
+                    "weapon_heavy",
+                    TriggerEffect::SlopeFeedback {
+                        start_position: 1,
+                        end_position: 8,
+                        start_strength: 2,
+                        end_strength: 7,
+                    },
+                )
+            } else if mass >= 0.9 {
+                (
+                    "weapon_medium",
+                    TriggerEffect::Weapon {
+                        start_position: 2,
+                        end_position: 6,
+                        strength: 5,
+                    },
+                )
+            } else {
+                (
+                    "weapon_light",
+                    TriggerEffect::Weapon {
+                        start_position: 2,
+                        end_position: 4,
+                        strength: 3,
+                    },
+                )
+            };
+            let (lbl, eff) = bs_profile_effect(plugin, prof_key, fallback);
+            return PluginHandEval {
+                effect: eff.clone(),
+                label: format!("{lbl} [{item_id}, {mass:.1}kg] -> {}", eff.mode_name()),
+                object_class: item_id,
+                recoil_ammo: None,
+                recoil_ptr: None,
+                haptic_pulse: pulse,
+            };
+        }
+        return PluginHandEval {
+            effect: TriggerEffect::Off,
+            label: format!("Prop [{item_id}] -> Off"),
+            object_class: item_id,
+            recoil_ammo: None,
+            recoil_ptr: None,
+            haptic_pulse: None,
+        };
+    }
+
+    st.last_penetrating = false;
+    st.last_parry = false;
+    st.last_speed = 0.0;
+    PluginHandEval {
+        effect: TriggerEffect::Off,
+        label: "Empty hand -> Off".to_string(),
+        object_class: String::new(),
+        recoil_ammo: None,
+        recoil_ptr: None,
+        haptic_pulse: None,
+    }
 }
 
 fn evaluate_unity_weapon_obj(
@@ -853,6 +1449,9 @@ fn evaluate_unity_weapon_obj(
             effect: TriggerEffect::Off,
             label: "Empty hand -> Off".to_string(),
             object_class: String::new(),
+            recoil_ammo: None,
+            recoil_ptr: None,
+            haptic_pulse: None,
         };
     };
 
@@ -865,18 +1464,28 @@ fn evaluate_unity_weapon_obj(
                 effect: TriggerEffect::Off,
                 label: "Holstered / Empty hand -> Off".to_string(),
                 object_class: obj_cls,
+                recoil_ammo: None,
+                recoil_ptr: None,
+                haptic_pulse: None,
             };
         }
     }
 
-    if let Some(ref ch_field) = plugin.unity.chambered_ptr_field {
-        if ur.read_field_ptr(gun, ch_field).ok().flatten().is_none() {
-            return PluginHandEval {
-                effect: TriggerEffect::Off,
-                label: format!("EMPTY / Unchambered [{obj_cls}] -> Off"),
-                object_class: obj_cls,
-            };
-        }
+    let chamber_ptr = plugin
+        .unity
+        .chambered_ptr_field
+        .as_deref()
+        .map(|f| ur.read_field_ptr(gun, f).ok().flatten().unwrap_or(0));
+
+    if let Some(0) = chamber_ptr {
+        return PluginHandEval {
+            effect: TriggerEffect::Off,
+            label: format!("EMPTY / Unchambered [{obj_cls}] -> Off"),
+            object_class: obj_cls,
+            recoil_ammo: None,
+            recoil_ptr: Some(0),
+            haptic_pulse: None,
+        };
     }
 
     let ammo = plugin
@@ -954,6 +1563,9 @@ fn evaluate_unity_weapon_obj(
             effect: TriggerEffect::Off,
             label: format!("Non-weapon [{obj_cls}] -> Off"),
             object_class: obj_cls,
+            recoil_ammo: None,
+            recoil_ptr: None,
+            haptic_pulse: None,
         };
     }
 
@@ -965,6 +1577,9 @@ fn evaluate_unity_weapon_obj(
                     effect: TriggerEffect::Off,
                     label: format!("EMPTY [{obj_cls}] ({a}{max_str}) -> Off"),
                     object_class: obj_cls,
+                    recoil_ammo: Some(a),
+                    recoil_ptr: chamber_ptr,
+                    haptic_pulse: None,
                 };
             }
         }
@@ -985,6 +1600,9 @@ fn evaluate_unity_weapon_obj(
             chosen.effect.mode_name()
         ),
         object_class: obj_cls,
+        recoil_ammo: ammo,
+        recoil_ptr: chamber_ptr,
+        haptic_pulse: None,
     }
 }
 

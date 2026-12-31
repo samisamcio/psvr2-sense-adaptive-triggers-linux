@@ -63,11 +63,12 @@ Want to add a new VR game? Anyone can contribute a JSON plugin via Pull Request 
 
 ## Officially Supported Games & Modes
 
-| Game / Mode | Engine & Type | Game Mods Needed? | Anti-Cheat Safe? | Trigger Effects |
+| Game / Mode | Engine & Type | Game Mods Needed? | Anti-Cheat Safe? | Trigger & Dynamic Recoil Effects |
 | :--- | :--- | :---: | :---: | :--- |
-| **BONEWORKS** *(Steam / Proton)* | **Official — Unity 2018.4 IL2CPP Plugin** ([`plugins/boneworks.json`](plugins/boneworks.json)) | **None** | Singleplayer only (read-only RAM) | Automatically classifies **every** firearm (Pistols, Heavy Semi-Auto, Assault Rifles 600 RPM, Fast SMGs 750+ RPM) via live `Gun` properties; Empty / Unchambered = Off; Crates/Melee/Foregrips = Off |
-| **STRIDE VR** *(Steam / Proton)* | **Official — UE 4.27 Plugin** ([`plugins/stride_vr.json`](plugins/stride_vr.json)) | **None** | Singleplayer only (read-only RAM) | Per-hand Pistol (crisp click), Shotgun (heavy stiff break), UZI/SMG (35 Hz full-auto vibration), Empty Mag = Off, Parkour/Empty Hand = Off |
-| **STRIDE: Fates** *(Steam / Proton)* | **Official — UE 4.27 Plugin** ([`plugins/stride_fates.json`](plugins/stride_fates.json)) | **None** | Singleplayer only (read-only RAM) | Per-hand Pistol, Shotgun, SMG/UZI, Empty Mag = Off, Non-firearm items & enemies = Off |
+| **Blade & Sorcery** *(Steam / Proton)* | **Official — Unity Mono Plugin** ([`plugins/blade_and_sorcery.json`](plugins/blade_and_sorcery.json)) | **None** | Singleplayer only (read-only RAM) | Dynamic **Bowstring** draw tension (`0x22`) + arrow release snap recoil; **Fire / Lightning / Gravity / Merge** spell triggers & cast recoil; weight-scaled **Melee** triggers (Dagger / 1H / 2H / Shield) + stab/slash/parry impact haptics |
+| **BONEWORKS** *(Steam / Proton)* | **Official — Unity 2018.4 IL2CPP Plugin** ([`plugins/boneworks.json`](plugins/boneworks.json)) | **None** | Singleplayer only (read-only RAM) | Automatically classifies **every** firearm (Pistols, Heavy Semi-Auto, Assault Rifles 600 RPM, Fast SMGs 750+ RPM) + **dynamic per-shot recoil kick**; Empty / Unchambered = Off; Crates/Melee/Foregrips = Off |
+| **STRIDE VR** *(Steam / Proton)* | **Official — UE 4.27 Plugin** ([`plugins/stride_vr.json`](plugins/stride_vr.json)) | **None** | Singleplayer only (read-only RAM) | Per-hand Pistol (crisp click), Shotgun (heavy stiff break), UZI/SMG (35 Hz full-auto vibration) + **dynamic per-shot recoil kick**, Empty Mag = Off, Parkour/Empty Hand = Off |
+| **STRIDE: Fates** *(Steam / Proton)* | **Official — UE 4.27 Plugin** ([`plugins/stride_fates.json`](plugins/stride_fates.json)) | **None** | Singleplayer only (read-only RAM) | Per-hand Pistol, Shotgun, SMG/UZI + **dynamic per-shot recoil kick**, Empty Mag = Off, Non-firearm items & enemies = Off |
 | **SUPERHOT VR** *(Steam / Proton)* | **Official — Auto-Install MelonLoader Mod** ([`plugins/superhot_vr.json`](plugins/superhot_vr.json), [`mods/SuperhotVR-PSVR2Triggers/`](mods/SuperhotVR-PSVR2Triggers/)) | One-Click Auto-Install (`SuperhotVR_PSVR2Triggers.dll`) | Singleplayer | Per-hand Pistol, Shotgun, Uzi/MG vibration, Crossbow bowstring, Bazooka, Empty Mag = Off, Mindwave pulse, Non-firearm items = Off |
 | **Any OpenXR VR Game** | **Experimental — Universal OpenXR Smart Mode** *(AppImage `Games` tab)* | **None** | **Yes (100%)** | Official Khronos OpenXR API layer (`smart`, `haptic_only`, or `always_weapon`) translating trigger/grip/haptics into adaptive triggers |
 
@@ -171,6 +172,11 @@ curl -X POST http://127.0.0.1:8765/api/v1/triggers/right \
 
 # Apply built-in preset (pistol, shotgun, rifle_auto, bow, chainsaw, heavy_resistance, soft_wall, off)
 curl -X POST http://127.0.0.1:8765/api/v1/presets/bow -d '{"hand":"left"}'
+
+# Fire a timed dynamic recoil / haptic pulse on Right Sense (Monado-safe, leaves trigger + IR LEDs untouched)
+curl -X POST http://127.0.0.1:8765/api/v1/haptics/right \
+  -H 'Content-Type: application/json' \
+  -d '{"intensity":235,"duration_ms":90}'
 
 # Reset both triggers to neutral
 curl -X POST http://127.0.0.1:8765/api/v1/reset

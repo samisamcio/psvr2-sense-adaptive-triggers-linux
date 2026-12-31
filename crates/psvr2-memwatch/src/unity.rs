@@ -680,6 +680,49 @@ impl UnityReader {
         Ok(Some(self.mem.read_f32(obj + (f.offset as u64))?))
     }
 
+    /// Reads a managed C# `System.String` (`length: i32` at `+0x10`, UTF-16LE chars at `+0x14`).
+    pub fn read_csharp_string(&self, str_ptr: u64, max_chars: usize) -> io::Result<String> {
+        if str_ptr < 0x10000 {
+            return Ok(String::new());
+        }
+        let len = self.mem.read_i32(str_ptr + 0x10)?;
+        if len <= 0 || len > 512 {
+            return Ok(String::new());
+        }
+        let n = (len as usize).min(max_chars);
+        let mut raw = vec![0u8; n * 2];
+        self.mem.read_bytes(str_ptr + 0x14, &mut raw)?;
+        let u16s: Vec<u16> = raw
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        Ok(String::from_utf16_lossy(&u16s))
+    }
+
+    pub fn read_field_string(&mut self, obj: u64, field_name: &str) -> io::Result<Option<String>> {
+        let Some(ptr) = self.read_field_ptr(obj, field_name)? else {
+            return Ok(None);
+        };
+        let s = self.read_csharp_string(ptr, 64)?;
+        if s.is_empty() { Ok(None) } else { Ok(Some(s)) }
+    }
+
+    /// Reads a Unity `Vector3` struct (`3 x f32`) and returns its Euclidean magnitude.
+    pub fn read_field_vec3_mag(&mut self, obj: u64, field_name: &str) -> io::Result<Option<f32>> {
+        let cls = self.object_class(obj)?;
+        if cls < 0x10000 { return Ok(None); }
+        let Some(f) = self.find_field(cls, field_name, false)? else { return Ok(None); };
+        let base = obj + (f.offset as u64);
+        let x = self.mem.read_f32(base)?;
+        let y = self.mem.read_f32(base + 4)?;
+        let z = self.mem.read_f32(base + 8)?;
+        if x.is_finite() && y.is_finite() && z.is_finite() {
+            Ok(Some((x * x + y * y + z * z).sqrt()))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Reads elements of a C# `System.Collections.Generic.List<T>` (`_items` at `+0x10`, `_size` at `+0x18`).
     pub fn read_list_objects(&self, list_ptr: u64, limit: usize) -> io::Result<Vec<u64>> {
         if list_ptr < 0x10000 {

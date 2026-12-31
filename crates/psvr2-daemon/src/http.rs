@@ -6,7 +6,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
 use psvr2_core::json::{self, escape_json_str};
-use psvr2_core::{ControllerManager, Hand, TriggerEffect};
+use psvr2_core::{pulse_haptic_async, ControllerManager, Hand, TriggerEffect};
 
 use crate::games::GamesManager;
 use crate::wizard_api::WizardManager;
@@ -488,6 +488,43 @@ fn route_http(
         ("GET", "/api/v1/schema") => {
             let schema = r#"{"api":"psvr2-sense-adaptive-triggers","version":1,"transports":{"rest":"http://127.0.0.1:8765/api/v1","websocket":"ws://127.0.0.1:8765/ws","udp_realtime":"127.0.0.1:8766"},"hands":["left","right","both"],"modes":{"off":{},"feedback":{"position":"0..9","strength":"0..8"},"slope_feedback":{"start_position":"0..8","end_position":"1..9","start_strength":"1..8","end_strength":"1..8"},"multi_feedback":{"strengths":"[0..8; 10]"},"weapon":{"start_position":"2..7","end_position":"3..8","strength":"1..8"},"vibration":{"position":"0..9","amplitude":"1..8","frequency":"1..255"},"multi_vibration":{"frequency":"1..255","amplitudes":"[0..8; 10]"},"bow":{"start_position":"0..7","end_position":"1..8","strength":"1..8","snap_force":"1..8"},"galloping":{"start_position":"0..8","end_position":"1..9","first_foot":"0..6","second_foot":"1..7","frequency":"1..255"},"machine":{"start_position":"1..8","end_position":"2..9","amplitude_a":"0..7","amplitude_b":"0..7","frequency":"1..255","period":"0..255"},"raw":{"bytes":"[0..255; 11]"}}}"#;
             send_json(stream, 200, schema);
+        }
+        ("POST", p) if p.starts_with("/api/v1/haptics/") => {
+            let hand_str = p.trim_start_matches("/api/v1/haptics/");
+            let Some(hand) = Hand::from_str_loose(hand_str) else {
+                send_json(stream, 400, r#"{"ok":false,"error":"invalid hand (use left, right, or both)"}"#);
+                return;
+            };
+            let parsed = json::parse(body).ok();
+            let intensity = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("intensity"))
+                .and_then(|v| v.as_f64())
+                .map(|f| {
+                    if f > 0.0 && f <= 1.0 {
+                        (f * 255.0).round() as u8
+                    } else {
+                        f.clamp(0.0, 255.0).round() as u8
+                    }
+                })
+                .unwrap_or(210);
+            let duration_ms = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("duration_ms"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(75)
+                .clamp(15, 600) as u64;
+            pulse_haptic_async(Arc::clone(manager), hand, intensity, duration_ms, "haptics-api");
+            let snapshot = manager.lock().unwrap().status_json();
+            ws_hub.broadcast_text(&snapshot);
+            send_json(
+                stream,
+                200,
+                &format!(
+                    r#"{{"ok":true,"hand":"{}","intensity":{intensity},"duration_ms":{duration_ms}}}"#,
+                    hand.as_str()
+                ),
+            );
         }
         ("POST", "/api/v1/reset") => {
             let (res, snapshot) = {

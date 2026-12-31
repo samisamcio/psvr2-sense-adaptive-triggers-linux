@@ -14,15 +14,17 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::effects::{Hand, TriggerEffect};
 use crate::json::escape_json_str;
 use crate::protocol::{
-    build_sense_bt_trigger_report, format_hex, SenseInputFeedback, BT_FEATURE_REPORT_05_LEN,
-    BT_FEATURE_REPORT_CALIBRATION, BT_OUTPUT_REPORT_LEN, PSVR2_SENSE_LEFT_PID,
-    PSVR2_SENSE_RIGHT_PID, SONY_VID,
+    build_sense_bt_haptic_report, build_sense_bt_trigger_report, format_hex, SenseInputFeedback,
+    BT_FEATURE_REPORT_05_LEN, BT_FEATURE_REPORT_CALIBRATION, BT_OUTPUT_REPORT_LEN,
+    PSVR2_SENSE_LEFT_PID, PSVR2_SENSE_RIGHT_PID, SONY_VID,
 };
 
 const BUS_USB: u16 = 0x0003;
@@ -437,6 +439,45 @@ impl ControllerManager {
         summary
     }
 
+    /// Sends an immediate haptic/rumble motor intensity (`0..=255`) over BT `0x31`
+    /// (`valid_flag0 = 0x03`, leaving active trigger resistance and IR tracking untouched).
+    pub fn set_rumble(&mut self, hand: Hand, intensity: u8, source: &str) -> Result<(), String> {
+        let mut errors = Vec::new();
+        for target in expand_hand(hand) {
+            let slot = self.slot_mut(target);
+            slot.seq = (slot.seq.wrapping_add(1)) & 0x0F;
+            let report = build_sense_bt_haptic_report(intensity, slot.seq);
+            if let Some(ref mut file) = slot.file {
+                match file.write(&report) {
+                    Ok(n) if n == BT_OUTPUT_REPORT_LEN => {
+                        slot.packets_sent += 1;
+                    }
+                    Ok(n) => errors.push(format!(
+                        "Short haptic write on {}: {n}/{BT_OUTPUT_REPORT_LEN} B",
+                        target.as_str()
+                    )),
+                    Err(e) => {
+                        if matches!(e.raw_os_error(), Some(19 | 5 | 108)) {
+                            slot.file = None;
+                        }
+                        errors.push(format!("haptic write error on {}: {e}", target.as_str()));
+                    }
+                }
+            }
+        }
+        if intensity > 0 {
+            self.push_event(
+                source,
+                format!("{} -> haptic pulse (intensity={intensity})", hand.as_str()),
+            );
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+
     /// Applies an adaptive trigger effect to Left, Right, or Both PSVR2 Sense controllers.
     pub fn apply_effect(
         &mut self,
@@ -694,4 +735,51 @@ pub fn scan_hidraw_devices() -> (Vec<DiscoveredDevice>, Vec<SonyHidEntry>) {
     devices.sort_by(|a, b| a.path.cmp(&b.path));
     sony_all.sort_by(|a, b| a.path.cmp(&b.path));
     (devices, sony_all)
+}
+
+static LEFT_PULSE_GEN: AtomicU64 = AtomicU64::new(0);
+static RIGHT_PULSE_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Fires a non-blocking timed haptic/recoil pulse on Left, Right, or Both PSVR2 Sense controllers.
+/// Uses per-hand generation counters so rapid consecutive pulses (e.g. full-auto shots or sword hits)
+/// cleanly extend the pulse instead of cancelling each other prematurely.
+pub fn pulse_haptic_async(
+    manager: Arc<Mutex<ControllerManager>>,
+    hand: Hand,
+    intensity: u8,
+    duration_ms: u64,
+    source: impl Into<String>,
+) {
+    let src = source.into();
+    let dur = duration_ms.clamp(15, 600);
+
+    for target in expand_hand(hand) {
+        let gen_counter = match target {
+            Hand::Left => &LEFT_PULSE_GEN,
+            Hand::Right => &RIGHT_PULSE_GEN,
+            Hand::Both => continue,
+        };
+        let my_gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let mut mgr = manager.lock().unwrap();
+            let _ = mgr.set_rumble(target, intensity, &src);
+        }
+        if intensity == 0 {
+            continue;
+        }
+        let mgr_bg = Arc::clone(&manager);
+        let src_bg = src.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(dur));
+            let latest = match target {
+                Hand::Left => LEFT_PULSE_GEN.load(Ordering::SeqCst),
+                Hand::Right => RIGHT_PULSE_GEN.load(Ordering::SeqCst),
+                Hand::Both => 0,
+            };
+            if latest == my_gen {
+                let mut mgr = mgr_bg.lock().unwrap();
+                let _ = mgr.set_rumble(target, 0, &src_bg);
+            }
+        });
+    }
 }

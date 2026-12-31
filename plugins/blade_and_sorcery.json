@@ -1,0 +1,98 @@
+{
+  "id": "blade_and_sorcery",
+  "name": "Blade & Sorcery",
+  "type": "unity_memory",
+  "version": "1.0.0",
+  "author": "samisamcio",
+  "official": true,
+  "singleplayer_only": true,
+  "engine": "Unity Mono (ThunderRoad)",
+  "description": "Zero-mod read-only Unity Mono watcher for Blade & Sorcery. Real dynamic Bowstring tension (0x22) + arrow release recoil kick, Fire / Lightning / Gravity / Merge spell triggers & cast recoil, and weight-scaled melee weapon triggers + stab/slash/parry impact haptics!",
+  "process": "BladeAndSorcery.exe",
+  "unity": {
+    "assembly": "ThunderRoad",
+    "root_class": "Player",
+    "root_static_field": "local",
+    "root_is_list": false,
+    "left_chain": ["handLeft", "ragdollHand", "grabbedHandle", "item"],
+    "right_chain": ["handRight", "ragdollHand", "grabbedHandle", "item"],
+    "preset_engine": "blade_and_sorcery"
+  },
+  "profiles": {
+    "bow": {
+      "label": "Bow Draw",
+      "mode": "bow",
+      "start_position": 1,
+      "end_position": 7,
+      "strength": 7,
+      "snap_force": 7
+    },
+    "spell_fire": {
+      "label": "Fire Spell",
+      "mode": "slope_feedback",
+      "start_position": 1,
+      "end_position": 8,
+      "start_strength": 2,
+      "end_strength": 7
+    },
+    "spell_lightning": {
+      "label": "Lightning Spell",
+      "mode": "vibration",
+      "position": 1,
+      "amplitude": 7,
+      "frequency": 38
+    },
+    "spell_gravity": {
+      "label": "Gravity Spell",
+      "mode": "machine",
+      "start_position": 1,
+      "end_position": 9,
+      "amplitude_a": 4,
+      "amplitude_b": 7,
+      "frequency": 28,
+      "period": 5
+    },
+    "spell_merge": {
+      "label": "Spell Merge",
+      "mode": "machine",
+      "start_position": 1,
+      "end_position": 9,
+      "amplitude_a": 6,
+      "amplitude_b": 7,
+      "frequency": 42,
+      "period": 4
+    },
+    "weapon_heavy": {
+      "label": "Heavy Weapon (2H)",
+      "mode": "slope_feedback",
+      "start_position": 1,
+      "end_position": 8,
+      "start_strength": 2,
+      "end_strength": 7
+    },
+    "weapon_medium": {
+      "label": "Melee Weapon (1H)",
+      "mode": "weapon",
+      "start_position": 2,
+      "end_position": 6,
+      "strength": 5
+    },
+    "weapon_light": {
+      "label": "Light Dagger",
+      "mode": "weapon",
+      "start_position": 2,
+      "end_position": 4,
+      "strength": 3
+    },
+    "shield": {
+      "label": "Shield Brace",
+      "mode": "feedback",
+      "position": 3,
+      "strength": 5
+    }
+  },
+  "default_profile": {
+    "label": "Other",
+    "mode": "off"
+  }
+}

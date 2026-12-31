@@ -738,6 +738,7 @@ function renderControllerCard(hand) {
       </div>
       <div style="display:flex;gap:6px;">
         <button class="btn primary small" onclick="pushTrigger('${hand}')">Apply</button>
+        <button class="btn small" onclick="testRecoilKick('${hand}')">Recoil Kick</button>
         <button class="btn danger small" onclick="resetHand('${hand}')">Off</button>
       </div>
     </div>
@@ -809,6 +810,15 @@ function resetHand(hand) {
   state[hand].mode = 'off';
   renderControllerCard(hand);
   apiPost('/api/v1/triggers/' + hand, { mode: 'off' });
+}
+
+function testRecoilKick(hand) {
+  const target = document.getElementById('linkHands').checked ? 'both' : hand;
+  fetch('/api/v1/haptics/' + target, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ intensity: 235, duration_ms: 90 })
+  }).catch(() => {});
 }
 
 async function applyPreset(name) {
