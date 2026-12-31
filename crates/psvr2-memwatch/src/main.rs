@@ -6,19 +6,56 @@
 
 use std::env;
 use std::net::UdpSocket;
+use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
+use psvr2_memwatch::plugin::{GamePlugin, evaluate_ue4_plugin_pawn, scan_ue4_exe_rvas};
 use psvr2_memwatch::proc_mem::ProcMem;
 use psvr2_memwatch::stride::{STRIDE_EXE, STRIDE_UE4_GLOBALS, evaluate_stride_pawn};
-use psvr2_memwatch::ue4::Ue4Reader;
+use psvr2_memwatch::ue4::{Ue4Globals, Ue4Reader};
 
 fn main() {
     let args: Vec<String> = env::args().collect();
     let cmd = args.get(1).map(String::as_str).unwrap_or("inspect-stride");
 
     match cmd {
-        "inspect-stride" | "inspect" => run_inspect_stride(),
+        "inspect-stride" | "inspect" => run_inspect_ue4(STRIDE_EXE, STRIDE_UE4_GLOBALS),
+        "inspect-ue4" => {
+            if args.len() < 6 {
+                eprintln!("Usage: psvr2-memwatch inspect-ue4 <Process.exe> <FNamePool_RVA> <GUObjectArray_RVA> <GWorld_RVA>");
+                std::process::exit(2);
+            }
+            let parse_hex = |s: &str| -> u64 {
+                let t = s.trim();
+                if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                    u64::from_str_radix(h, 16).unwrap_or(0)
+                } else {
+                    t.parse().unwrap_or(0)
+                }
+            };
+            let g = Ue4Globals {
+                fname_pool_rva: parse_hex(&args[3]),
+                guobject_array_rva: parse_hex(&args[4]),
+                gworld_rva: parse_hex(&args[5]),
+            };
+            run_inspect_ue4(&args[2], g);
+        }
+        "scan-exe" => {
+            if args.len() < 3 {
+                eprintln!("Usage: psvr2-memwatch scan-exe <path/to/Game-Win64-Shipping.exe>");
+                std::process::exit(2);
+            }
+            run_scan_exe(&args[2]);
+        }
+        "watch-plugin" => {
+            if args.len() < 3 {
+                eprintln!("Usage: psvr2-memwatch watch-plugin <path/to/plugin.json> [udp_target]");
+                std::process::exit(2);
+            }
+            let udp = args.get(3).map(String::as_str).unwrap_or("127.0.0.1:8766");
+            run_watch_plugin(&args[2], udp);
+        }
         "watch-stride" | "watch" => {
             let udp = args
                 .get(2)
@@ -27,11 +64,14 @@ fn main() {
             run_watch_stride(udp);
         }
         "-h" | "--help" => {
-            println!("psvr2-memwatch — External read-only UE4 memory inspector & PSVR2 trigger watcher");
+            println!("psvr2-memwatch — External read-only UE4 plugin builder & PSVR2 trigger watcher");
             println!();
             println!("Commands:");
-            println!("  inspect-stride              Inspect live STRIDE VR weapon/hand objects in RAM");
-            println!("  watch-stride [udp_target]   Watch STRIDE VR and send triggers (default 127.0.0.1:8766)");
+            println!("  scan-exe <Game-Win64-Shipping.exe>   Find UE4 FNamePool / GUObjectArray / GWorld RVAs");
+            println!("  inspect-ue4 <exe> <fn> <obj> <wld>   Dump live PlayerPawn weapon/hand/ammo properties");
+            println!("  inspect-stride                       Inspect live STRIDE VR weapon/hand objects in RAM");
+            println!("  watch-plugin <plugin.json> [udp]     Run any ue4_memory JSON plugin against UDP API");
+            println!("  watch-stride [udp_target]            Watch STRIDE VR (default 127.0.0.1:8766)");
         }
         other => {
             eprintln!("Unknown command: {other}");
@@ -40,9 +80,147 @@ fn main() {
     }
 }
 
-fn run_inspect_stride() {
-    eprintln!("[memwatch] Attaching read-only to {STRIDE_EXE}...");
-    let mem = match ProcMem::attach_by_name(STRIDE_EXE) {
+fn run_scan_exe(path: &str) {
+    match scan_ue4_exe_rvas(Path::new(path)) {
+        Ok(res) => {
+            println!("UE4 Global RVA Scan for {path}:");
+            println!(
+                "  fname_pool_rva     : {}",
+                res.fname_pool
+                    .iter()
+                    .map(|v| format!("0x{v:08x}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            println!(
+                "  guobject_array_rva : {}",
+                res.guobject_array
+                    .iter()
+                    .map(|v| format!("0x{v:08x}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            println!(
+                "  gworld_rva         : {}",
+                res.gworld
+                    .iter()
+                    .map(|v| format!("0x{v:08x}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        Err(e) => {
+            eprintln!("Scan error: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run_watch_plugin(json_path: &str, udp_target: &str) {
+    let plugin = match GamePlugin::from_file(Path::new(json_path)) {
+        Ok(GamePlugin::Ue4Memory(p)) => p,
+        Ok(_) => {
+            eprintln!("Plugin {json_path} is not type 'ue4_memory'");
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("Failed loading plugin: {e}");
+            std::process::exit(1);
+        }
+    };
+    let sock = UdpSocket::bind("127.0.0.1:0").expect("bind udp");
+    let mut last_l = String::new();
+    let mut last_r = String::new();
+    eprintln!(
+        "[memwatch] Loaded plugin '{}' ({}) -> waiting for {}...",
+        plugin.name, plugin.id, plugin.process
+    );
+    loop {
+        let Ok(mem) = ProcMem::attach_by_name(&plugin.process) else {
+            thread::sleep(Duration::from_secs(2));
+            continue;
+        };
+        let Ok(mut ue) = Ue4Reader::new(mem, plugin.globals) else {
+            thread::sleep(Duration::from_secs(2));
+            continue;
+        };
+        eprintln!("[memwatch] Attached to {} pid={}", plugin.name, ue.mem.pid);
+        while ue.mem.is_alive() {
+            let Ok((_, _, pawn)) = ue.get_local_pawn() else {
+                thread::sleep(Duration::from_millis(250));
+                continue;
+            };
+            if pawn < 0x10000 {
+                let off_l = r#"{"hand":"left","mode":"off"}"#;
+                let off_r = r#"{"hand":"right","mode":"off"}"#;
+                if last_l != off_l {
+                    let _ = sock.send_to(off_l.as_bytes(), udp_target);
+                    last_l = off_l.to_string();
+                }
+                if last_r != off_r {
+                    let _ = sock.send_to(off_r.as_bytes(), udp_target);
+                    last_r = off_r.to_string();
+                }
+                thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            let (l, r) = evaluate_ue4_plugin_pawn(&mut ue, &plugin, pawn);
+            let jl = effect_to_udp_json("left", &l.effect);
+            let jr = effect_to_udp_json("right", &r.effect);
+            if jl != last_l {
+                eprintln!("[{}] LEFT : {}", plugin.name, l.label);
+                let _ = sock.send_to(jl.as_bytes(), udp_target);
+                last_l = jl;
+            }
+            if jr != last_r {
+                eprintln!("[{}] RIGHT: {}", plugin.name, r.label);
+                let _ = sock.send_to(jr.as_bytes(), udp_target);
+                last_r = jr;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let _ = sock.send_to(br#"{"action":"reset"}"#, udp_target);
+        last_l.clear();
+        last_r.clear();
+        thread::sleep(Duration::from_secs(2));
+    }
+}
+
+fn effect_to_udp_json(hand: &str, eff: &psvr2_core::TriggerEffect) -> String {
+    match eff {
+        psvr2_core::TriggerEffect::Off => format!(r#"{{"hand":"{hand}","mode":"off"}}"#),
+        psvr2_core::TriggerEffect::Feedback { position, strength } => format!(
+            r#"{{"hand":"{hand}","mode":"feedback","position":{position},"strength":{strength}}}"#
+        ),
+        psvr2_core::TriggerEffect::Weapon {
+            start_position,
+            end_position,
+            strength,
+        } => format!(
+            r#"{{"hand":"{hand}","mode":"weapon","start_position":{start_position},"end_position":{end_position},"strength":{strength}}}"#
+        ),
+        psvr2_core::TriggerEffect::Vibration {
+            position,
+            amplitude,
+            frequency,
+        } => format!(
+            r#"{{"hand":"{hand}","mode":"vibration","position":{position},"amplitude":{amplitude},"frequency":{frequency}}}"#
+        ),
+        psvr2_core::TriggerEffect::Bow {
+            start_position,
+            end_position,
+            strength,
+            snap_force,
+        } => format!(
+            r#"{{"hand":"{hand}","mode":"bow","start_position":{start_position},"end_position":{end_position},"strength":{strength},"snap_force":{snap_force}}}"#
+        ),
+        _ => format!(r#"{{"hand":"{hand}","mode":"off"}}"#),
+    }
+}
+
+fn run_inspect_ue4(exe_name: &str, globals: Ue4Globals) {
+    eprintln!("[memwatch] Attaching read-only to {exe_name}...");
+    let mem = match ProcMem::attach_by_name(exe_name) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("[memwatch] ERROR: {e}");
@@ -56,7 +234,7 @@ fn run_inspect_stride() {
         mem.module_size as f64 / 1048576.0
     );
 
-    let mut ue = match Ue4Reader::new(mem, STRIDE_UE4_GLOBALS) {
+    let mut ue = match Ue4Reader::new(mem, globals) {
         Ok(u) => u,
         Err(e) => {
             eprintln!("[memwatch] UE4 init failed: {e}");

@@ -49,7 +49,13 @@ chmod +x PSVR2-Triggers-x86_64.AppImage
 - **Standalone UE4 inspector/watcher:** `./PSVR2-Triggers-x86_64.AppImage --memwatch inspect-stride`
 
 ### Step 3: Open the **Games** tab in the AppImage
-Switch to the **Games** tab to toggle built-in zero-mod game integrations (**STRIDE VR** and **Universal OpenXR Smart Mode**) or follow the instructions for native mods (**SUPERHOT VR**).
+Switch to the **Games** tab to:
+- Click **Refresh Plugins from GitHub** to pull the latest official & community JSON plugins from [`plugins/catalog.json`](plugins/catalog.json) without updating the AppImage!
+- Click **Grant Memory Read Permission (One-Click)** (native desktop password prompt via `pkexec`) to enable zero-mod Unreal Engine memory plugins like **STRIDE VR**.
+- Click **Auto-Install Mod (One-Click)** on native mod plugins like **SUPERHOT VR** (auto-detects your Steam library, installs MelonLoader + portable `.NET 6` + the mod `.dll` automatically!).
+- Toggle **Universal OpenXR Smart Mode** for any other OpenXR VR game.
+
+Want to add a new VR game? Anyone can contribute a 30-line JSON plugin via Pull Request — see **[docs/PLUGIN_GUIDE.md](docs/PLUGIN_GUIDE.md)**!
 
 ---
 

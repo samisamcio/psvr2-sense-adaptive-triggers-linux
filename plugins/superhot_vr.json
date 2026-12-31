@@ -1,0 +1,19 @@
+{
+  "id": "superhot_vr",
+  "name": "SUPERHOT VR",
+  "type": "native_mod",
+  "version": "0.1.0",
+  "author": "samisamcio",
+  "official": true,
+  "engine": "Unity 2022.3 IL2CPP",
+  "description": "Official MelonLoader IL2CPP mod with per-hand Pistol, Shotgun, Uzi/MachineGun, Crossbow, Bazooka, Empty Mag = Off, and Mindwave pulse (non-firearm items stay neutral).",
+  "steam_folder": "SUPERHOT VR",
+  "exe_check": "SUPERHOT_VR.exe",
+  "mod_loader": "melonloader_il2cpp_net6",
+  "mod_dll_name": "SuperhotVR_PSVR2Triggers.dll",
+  "mod_dll_url": "https://github.com/samisamcio/psvr2-sense-adaptive-triggers-linux/releases/latest/download/SuperhotVR_PSVR2Triggers.dll",
+  "melonloader_url": "https://github.com/LavaGang/MelonLoader/releases/latest/download/MelonLoader.x64.zip",
+  "dotnet6_url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/6.0.36/dotnet-runtime-6.0.36-win-x64.zip",
+  "steam_launch_options": "WINEDLLOVERRIDES=\"winhttp=n,b\" %command%",
+  "config_hint": "UserData/MelonPreferences.cfg -> [PSVR2_Triggers]"
+}

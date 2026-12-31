@@ -38,8 +38,13 @@ if [[ -f "$ROOT_DIR/target/release/libXrApiLayer_psvr2_triggers.so" ]]; then
   cp "$ROOT_DIR/target/release/libXrApiLayer_psvr2_triggers.so" "$APPDIR/usr/lib/"
 fi
 cp -r "$ROOT_DIR/sdk" "$APPDIR/usr/share/psvr2-triggers/"
+cp -r "$ROOT_DIR/plugins" "$APPDIR/usr/share/psvr2-triggers/"
 cp "$ROOT_DIR/include/psvr2_triggers.h" "$APPDIR/usr/share/psvr2-triggers/"
 cp "$ROOT_DIR/packaging/99-psvr2-sense.rules" "$APPDIR/usr/share/psvr2-triggers/"
+if [[ -f "$ROOT_DIR/dist/SuperhotVR_PSVR2Triggers.dll" ]]; then
+  mkdir -p "$APPDIR/usr/share/psvr2-triggers/mods"
+  cp "$ROOT_DIR/dist/SuperhotVR_PSVR2Triggers.dll" "$APPDIR/usr/share/psvr2-triggers/mods/"
+fi
 
 cp "$ROOT_DIR/packaging/psvr2-triggers.desktop" "$APPDIR/psvr2-triggers.desktop"
 cp "$ROOT_DIR/packaging/psvr2-triggers.desktop" "$APPDIR/usr/share/applications/psvr2-triggers.desktop"
@@ -112,9 +117,10 @@ if [[ -n "$APPIMAGETOOL" ]]; then
   else
     (cd "$TMP_WORK" && ARCH=x86_64 "$APPIMAGETOOL" ${RUNTIME_FLAG[@]+"${RUNTIME_FLAG[@]}"} ./PSVR2-Triggers.AppDir ./PSVR2-Triggers-x86_64.AppImage)
   fi
-  cp "$TMP_WORK/PSVR2-Triggers-x86_64.AppImage" "$OUT_APPIMAGE"
+  cp "$TMP_WORK/PSVR2-Triggers-x86_64.AppImage" "$OUT_APPIMAGE.new"
+  chmod +x "$OUT_APPIMAGE.new"
+  mv -f "$OUT_APPIMAGE.new" "$OUT_APPIMAGE"
   rm -rf "$TMP_WORK"
-  chmod +x "$OUT_APPIMAGE"
   echo ""
   echo "SUCCESS! Built AppImage: $OUT_APPIMAGE"
   echo "  GUI mode   : $OUT_APPIMAGE"

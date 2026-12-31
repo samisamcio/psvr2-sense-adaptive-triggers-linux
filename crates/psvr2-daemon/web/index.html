@@ -308,106 +308,63 @@
 
   <!-- TAB 2: GAMES HUB -->
   <div id="tab-games" class="tab-panel">
-    <section class="grid-2">
-      <!-- STRIDE VR: Zero-Mod Built-in Memory Watcher -->
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title">STRIDE VR <span class="pill-tag">Official • Zero-Mod Watcher</span></div>
-          <span id="strideBadge" class="badge"><span class="dot"></span>Disabled</span>
-        </div>
-        <div class="subtitle" style="line-height:1.5;">
-          Reads STRIDE VR's live Unreal Engine 4.27 weapon &amp; ammo state directly from RAM (<span class="code-inline">process_vm_readv</span>, read-only) — <strong>no game mods or DLL injection required</strong>. Singleplayer only.
-        </div>
-
-        <div class="meta-row">
-          <span class="meta-pill" id="strideStatePill">Status: Disabled</span>
-          <span class="meta-pill" id="stridePtracePill">ptrace_scope: ?</span>
-        </div>
-        <div class="meta-row">
-          <span class="meta-pill">Left: <strong id="strideLeftState">—</strong></span>
-          <span class="meta-pill">Right: <strong id="strideRightState">—</strong></span>
-        </div>
-
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button id="strideToggleBtn" class="btn primary" onclick="toggleStride()">Enable STRIDE VR Watcher</button>
-          <button class="btn small" onclick="refreshGamesStatus()">Refresh Status</button>
-        </div>
-
-        <div id="stridePermWarn" class="warn-banner" style="display:none; font-size:12.5px;"></div>
-
-        <div class="info-box">
-          <strong>Weapon Profiles (automatic per hand):</strong>
-          <ul class="steps-list">
-            <li><strong>Pistol:</strong> light crisp trigger break (<span class="code-inline">2..4, strength 3</span>)</li>
-            <li><strong>Shotgun:</strong> heavy long-travel stiff break (<span class="code-inline">2..8, strength 8</span>)</li>
-            <li><strong>UZI / SMG:</strong> rapid full-auto vibration (<span class="code-inline">35 Hz, amp 7</span>)</li>
-            <li><strong>Empty magazine / Parkour / Empty hand:</strong> instant <span class="code-inline">Off</span></li>
-          </ul>
-        </div>
-
+    <!-- Top Plugin Hub & GitHub Sync Toolbar -->
+    <section class="card">
+      <div class="card-head">
         <div>
-          <div class="subtitle" style="margin-bottom:6px;"><strong>One-time Linux setup for AppImage</strong> (allows read-only RAM reading without root):</div>
-          <div class="cmd-box">
-            <code id="cmdPtracePersist">echo 'kernel.yama.ptrace_scope = 0' | sudo tee /etc/sysctl.d/10-ptrace-psvr2.conf &amp;&amp; sudo sysctl --system</code>
-            <button class="btn small" onclick="copyText('cmdPtracePersist', this)">Copy</button>
-          </div>
-          <div class="subtitle" style="margin-top:6px;">Or temporary (until reboot): <span class="code-inline">sudo sysctl -w kernel.yama.ptrace_scope=0</span></div>
+          <div class="card-title">Games &amp; Plugins Hub <span class="pill-tag">GitHub Auto-Sync</span></div>
+          <div class="subtitle" id="syncStatusText" style="margin-top:4px;">Loading plugins…</div>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <button id="refreshGithubBtn" class="btn primary" onclick="refreshFromGithub()">Refresh Plugins from GitHub</button>
+          <button id="ptraceSetupBtn" class="btn success" style="display:none;" onclick="grantPtracePermission()">Grant Memory Read Permission (One-Click)</button>
+          <span id="ptraceStatusBadge" class="badge"><span class="dot"></span>ptrace_scope: ?</span>
         </div>
       </div>
-
-      <!-- Universal OpenXR Smart Mode -->
-      <div class="card">
-        <div class="card-head">
-          <div class="card-title">Universal OpenXR Smart Mode <span class="pill-tag exp">Experimental • Any OpenXR Game</span></div>
-          <span id="openxrBadge" class="badge"><span class="dot"></span>Disabled</span>
-        </div>
-        <div class="subtitle" style="line-height:1.5;">
-          Official Khronos OpenXR implicit API layer (<span class="code-inline">XR_APILAYER_PSVR2_triggers</span>). Works across <strong>any OpenXR game</strong> (native Linux &amp; Proton/Monado/SteamVR) with <strong>zero game mods and 100% Anti-Cheat safety</strong>.
-        </div>
-
-        <div class="field" style="grid-template-columns: 110px 1fr;">
-          <label for="openxrModeSelect">Layer Mode</label>
-          <select id="openxrModeSelect" onchange="onOpenxrModeChange()">
-            <option value="smart">Smart (auto-arm firearm on shot + full-auto vibration)</option>
-            <option value="haptic_only">Haptic Only (translate OpenXR rumble into trigger vibration)</option>
-            <option value="always_weapon">Always Weapon (permanent crisp trigger break)</option>
-          </select>
-        </div>
-
-        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-          <button id="openxrToggleBtn" class="btn primary" onclick="toggleOpenxr()">Enable OpenXR Smart Mode</button>
-          <button class="btn small" onclick="refreshGamesStatus()">Refresh Status</button>
-        </div>
-
-        <div id="openxrErrBox" class="error-box" style="display:none;"></div>
-
-        <div class="info-box">
-          <strong>How to use &amp; limitations:</strong>
-          <ul class="steps-list">
-            <li>Click <strong>Enable</strong> above, then launch (or restart) any OpenXR VR game.</li>
-            <li>Because OpenXR does not expose weapon names, <em>Smart</em> mode uses trigger + grip + haptic heuristics — strong non-weapon haptics (e.g. climbing/parkour) may briefly arm a trigger.</li>
-            <li>Automatically skips <span class="code-inline">SUPERHOT VR</span> and <span class="code-inline">StrideClient</span> so it never conflicts with dedicated game integrations.</li>
-            <li>To disable for one specific Steam game, add to Launch Options: <span class="code-inline">DISABLE_PSVR2_TRIGGERS_LAYER=1 %command%</span></li>
-          </ul>
-        </div>
+      <div id="ptraceFeedbackBox" class="info-box" style="display:none;"></div>
+      <div class="subtitle">
+        Local plugin folder: <span class="code-inline" id="pluginsDirPath">~/.config/psvr2-triggers/plugins</span> — drop any custom <span class="code-inline">.json</span> plugin here or submit a Pull Request to GitHub so everyone gets it via <strong>Refresh Plugins from GitHub</strong>.
       </div>
     </section>
 
-    <!-- Native Game Mods -->
+    <!-- Dynamically rendered JSON Plugins (UE4 Memory Watchers + Native Auto-Install Mods) -->
+    <section id="pluginsGrid" class="grid-2"></section>
+
+    <!-- Universal OpenXR Smart Mode -->
     <section class="card">
       <div class="card-head">
-        <div class="card-title">SUPERHOT VR <span class="pill-tag">Official • Native MelonLoader Mod</span></div>
-        <span class="badge hw-ok"><span class="dot ok"></span>UDP API Ready (:8766)</span>
+        <div class="card-title">Universal OpenXR Smart Mode <span class="pill-tag exp">Experimental • Any OpenXR Game</span></div>
+        <span id="openxrBadge" class="badge"><span class="dot"></span>Disabled</span>
       </div>
       <div class="subtitle" style="line-height:1.5;">
-        Dedicated IL2CPP mod (<span class="code-inline">SuperhotVR_PSVR2Triggers.dll</span>) with exact per-hand weapon detection (Pistol, Shotgun, Uzi, Crossbow, Bazooka, Empty Mag = Off, Mindwave dual-hand pulse, non-firearm items = Off). Just keep this AppImage open while playing!
+        Official Khronos OpenXR implicit API layer (<span class="code-inline">XR_APILAYER_PSVR2_triggers</span>). Works across <strong>any OpenXR game</strong> (native Linux &amp; Proton/Monado/SteamVR) with <strong>zero game mods and 100% Anti-Cheat safety</strong>.
       </div>
-      <ol class="steps-list">
-        <li>Install <strong>MelonLoader.x64.zip</strong> into <span class="code-inline">~/.local/share/Steam/steamapps/common/SUPERHOT VR/</span>.</li>
-        <li>Extract Microsoft's portable Windows x64 <strong>.NET 6.0 Runtime</strong> (<span class="code-inline">dotnet-runtime-6.0.36-win-x64.zip</span>) into <span class="code-inline">SUPERHOT VR/MelonLoader/Dependencies/dotnet/</span>.</li>
-        <li>Set Steam Launch Options for SUPERHOT VR to: <span class="code-inline">WINEDLLOVERRIDES="winhttp=n,b" %command%</span></li>
-        <li>Download <span class="code-inline">SuperhotVR_PSVR2Triggers.dll</span> from GitHub Releases and drop it into <span class="code-inline">SUPERHOT VR/Mods/</span>.</li>
-      </ol>
+
+      <div class="field" style="grid-template-columns: 110px 1fr; max-width: 640px;">
+        <label for="openxrModeSelect">Layer Mode</label>
+        <select id="openxrModeSelect" onchange="onOpenxrModeChange()">
+          <option value="smart">Smart (auto-arm firearm on shot + full-auto vibration)</option>
+          <option value="haptic_only">Haptic Only (translate OpenXR rumble into trigger vibration)</option>
+          <option value="always_weapon">Always Weapon (permanent crisp trigger break)</option>
+        </select>
+      </div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <button id="openxrToggleBtn" class="btn primary" onclick="toggleOpenxr()">Enable OpenXR Smart Mode</button>
+        <button class="btn small" onclick="refreshGamesStatus()">Refresh Status</button>
+      </div>
+
+      <div id="openxrErrBox" class="error-box" style="display:none;"></div>
+
+      <div class="info-box">
+        <strong>How to use &amp; notes:</strong>
+        <ul class="steps-list">
+          <li>Click <strong>Enable</strong> above, then launch (or restart) any OpenXR VR game.</li>
+          <li>Because OpenXR does not expose weapon names, <em>Smart</em> mode uses trigger + grip + haptic heuristics (strong non-weapon haptics may briefly arm a trigger).</li>
+          <li>Automatically skips <span class="code-inline">SUPERHOT VR</span> and <span class="code-inline">StrideClient</span> so it never clashes with dedicated plugins.</li>
+          <li>To disable for one specific Steam game, add to Launch Options: <span class="code-inline">DISABLE_PSVR2_TRIGGERS_LAYER=1 %command%</span></li>
+        </ul>
+      </div>
     </section>
   </div><!-- /tab-games -->
 </main>
@@ -831,9 +788,10 @@ renderControllerCard('right');
 fetch('/api/v1/status').then(r => r.json()).then(applyServerStatus).catch(() => {});
 connectWs();
 
-// ---------------- Games Hub ----------------
-let gamesState = { openxr: { enabled: false, mode: 'smart' }, stride: { enabled: false } };
+// ---------------- Games & Plugins Hub ----------------
+let gamesState = { openxr: { enabled: false, mode: 'smart' }, plugins: [], ptrace_scope: 1 };
 let currentTab = 'controls';
+const customDirInputs = {};
 
 function switchTab(tab) {
   currentTab = tab;
@@ -844,10 +802,9 @@ function switchTab(tab) {
   if (tab === 'games') refreshGamesStatus();
 }
 
-function copyText(elId, btn) {
-  const txt = document.getElementById(elId).textContent;
+function copyLiteral(text, btn) {
   if (navigator.clipboard) {
-    navigator.clipboard.writeText(txt).then(() => {
+    navigator.clipboard.writeText(text).then(() => {
       const old = btn.textContent;
       btn.textContent = 'Copied!';
       setTimeout(() => { btn.textContent = old; }, 1200);
@@ -855,47 +812,169 @@ function copyText(elId, btn) {
   }
 }
 
+function renderUe4PluginCard(p, ptraceScope) {
+  let badgeClass = 'badge';
+  let badgeInner = '<span class="dot"></span>Disabled';
+  if (p.attached) {
+    badgeClass = 'badge hw-ok';
+    badgeInner = `<span class="dot ok"></span>Active (PID ${Number(p.pid) || 0})`;
+  } else if (p.permission_error) {
+    badgeClass = 'badge hw-err';
+    badgeInner = '<span class="dot err"></span>Permission Needed';
+  } else if (p.enabled) {
+    badgeClass = 'badge';
+    badgeInner = '<span class="dot ok"></span>Watching';
+  }
+
+  const profs = (p.profiles || []).map(x => `<span class="meta-pill">${escapeHtml(x)}</span>`).join('');
+  const permWarn = (p.enabled && (p.permission_error || (ptraceScope > 0 && !p.attached)))
+    ? `<div class="warn-banner" style="font-size:12.5px;">
+         <strong>Memory read permission needed (ptrace_scope=${Number(ptraceScope)}).</strong>
+         Click <strong>Grant Memory Read Permission (One-Click)</strong> in the top bar (opens your system password prompt) — no terminal needed!
+       </div>`
+    : '';
+
+  return `<div class="card">
+    <div class="card-head">
+      <div class="card-title">
+        ${escapeHtml(p.name)}
+        <span class="pill-tag">${p.official ? 'Official' : 'Community'} • Zero-Mod UE4 Plugin</span>
+      </div>
+      <span class="${badgeClass}">${badgeInner}</span>
+    </div>
+    <div class="subtitle" style="line-height:1.5;">
+      ${escapeHtml(p.description)} <span class="code-inline">v${escapeHtml(p.version)}</span> by <strong>${escapeHtml(p.author)}</strong> • ${escapeHtml(p.engine)} (Singleplayer read-only)
+    </div>
+    <div class="meta-row">
+      <span class="meta-pill">Status: ${escapeHtml(p.state_text || 'Disabled')}</span>
+      <span class="meta-pill">Process: ${escapeHtml(p.process)}</span>
+    </div>
+    <div class="meta-row">
+      <span class="meta-pill">Left: <strong>${escapeHtml(p.left_status || '—')}</strong></span>
+      <span class="meta-pill">Right: <strong>${escapeHtml(p.right_status || '—')}</strong></span>
+    </div>
+    ${profs ? `<div class="meta-row">${profs}</div>` : ''}
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button class="btn ${p.enabled ? 'danger' : 'primary'}" onclick="toggleMemPlugin('${escapeHtml(p.id)}', ${!p.enabled})">
+        ${p.enabled ? 'Disable' : 'Enable'} ${escapeHtml(p.name)}
+      </button>
+    </div>
+    ${permWarn}
+  </div>`;
+}
+
+function renderNativeModCard(p) {
+  let badgeClass = 'badge';
+  let badgeInner = '<span class="dot"></span>Not Installed';
+  if (p.install_busy) {
+    badgeClass = 'badge';
+    badgeInner = '<span class="dot ok"></span>Installing…';
+  } else if (p.mod_installed && p.melonloader_installed && p.dotnet6_installed) {
+    badgeClass = 'badge hw-ok';
+    badgeInner = '<span class="dot ok"></span>Installed & Ready';
+  } else if (p.mod_installed) {
+    badgeClass = 'badge hw-ok';
+    badgeInner = '<span class="dot ok"></span>Mod DLL Installed';
+  }
+
+  const savedCustom = customDirInputs[p.id] || '';
+  const dirBlock = p.game_found
+    ? `<div class="meta-row"><span class="meta-pill">Steam Game Found: <strong>${escapeHtml(p.game_dir)}</strong></span></div>`
+    : `<div class="warn-banner" style="font-size:12.5px;">
+         Game folder <span class="code-inline">${escapeHtml(p.steam_folder)}</span> not auto-detected in Steam libraries. Paste the full path below:
+         <input type="text" style="margin-top:6px;" placeholder="/path/to/${escapeHtml(p.steam_folder)}"
+           value="${escapeHtml(savedCustom)}"
+           oninput="customDirInputs['${escapeHtml(p.id)}'] = this.value" />
+       </div>`;
+
+  const installMsg = (p.install_status || p.install_error)
+    ? `<div class="${p.install_error ? 'error-box' : 'info-box'}">
+         ${escapeHtml(p.install_error || p.install_status)}
+       </div>`
+    : '';
+
+  return `<div class="card">
+    <div class="card-head">
+      <div class="card-title">
+        ${escapeHtml(p.name)}
+        <span class="pill-tag">${p.official ? 'Official' : 'Community'} • Auto-Install Mod</span>
+      </div>
+      <span class="${badgeClass}">${badgeInner}</span>
+    </div>
+    <div class="subtitle" style="line-height:1.5;">
+      ${escapeHtml(p.description)} <span class="code-inline">v${escapeHtml(p.version)}</span> by <strong>${escapeHtml(p.author)}</strong> • ${escapeHtml(p.engine)}
+    </div>
+    ${dirBlock}
+    <div class="meta-row">
+      <span class="meta-pill" style="color:${p.melonloader_installed ? '#86efac' : '#fde68a'}">MelonLoader: ${p.melonloader_installed ? 'OK' : 'Auto-install'}</span>
+      <span class="meta-pill" style="color:${p.dotnet6_installed ? '#86efac' : '#fde68a'}">.NET 6 (Proton): ${p.dotnet6_installed ? 'OK' : 'Auto-install'}</span>
+      <span class="meta-pill" style="color:${p.mod_installed ? '#86efac' : '#fde68a'}">Mod DLL: ${p.mod_installed ? 'Installed' : 'Not Installed'}</span>
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+      <button class="btn primary" ${p.install_busy ? 'disabled' : ''} onclick="installNativeMod('${escapeHtml(p.id)}')">
+        ${p.install_busy ? 'Installing…' : (p.mod_installed ? 'Reinstall / Update Mod' : 'Auto-Install Mod (One-Click)')}
+      </button>
+      ${p.mod_installed ? `<button class="btn danger small" ${p.install_busy ? 'disabled' : ''} onclick="uninstallNativeMod('${escapeHtml(p.id)}')">Uninstall Mod</button>` : ''}
+    </div>
+    ${installMsg}
+    ${p.steam_launch_options ? `<div>
+      <div class="subtitle" style="margin-bottom:5px;"><strong>Final step in Steam</strong> (Game → Properties → Launch Options), then launch while AppImage is open:</div>
+      <div class="cmd-box">
+        <code>${escapeHtml(p.steam_launch_options)}</code>
+        <button class="btn small" onclick="copyLiteral('${escapeHtml(p.steam_launch_options).replace(/'/g, "\\'")}', this)">Copy</button>
+      </div>
+    </div>` : ''}
+  </div>`;
+}
+
 function renderGamesStatus(g) {
   if (!g) return;
   gamesState = g;
 
+  const plugins = g.plugins || [];
+  const anyActive = plugins.some(p => p.type === 'ue4_memory' && p.enabled) || (g.openxr && g.openxr.enabled);
   const navDot = document.getElementById('gamesNavDot');
-  const anyActive = (g.stride && g.stride.enabled) || (g.openxr && g.openxr.enabled);
   navDot.style.display = anyActive ? 'inline-block' : 'none';
   navDot.className = 'dot ' + (anyActive ? 'ok' : '');
 
-  // STRIDE VR card
-  const s = g.stride || {};
-  const sBadge = document.getElementById('strideBadge');
-  const sBtn = document.getElementById('strideToggleBtn');
-  if (s.attached) {
-    sBadge.className = 'badge hw-ok';
-    sBadge.innerHTML = `<span class="dot ok"></span>Active (PID ${Number(s.pid) || 0})`;
-  } else if (s.permission_error) {
-    sBadge.className = 'badge hw-err';
-    sBadge.innerHTML = `<span class="dot err"></span>Permission Needed`;
-  } else if (s.enabled) {
-    sBadge.className = 'badge';
-    sBadge.innerHTML = `<span class="dot ok"></span>Watching`;
-  } else {
-    sBadge.className = 'badge';
-    sBadge.innerHTML = `<span class="dot"></span>Disabled`;
+  // Top bar
+  if (g.sync) {
+    document.getElementById('syncStatusText').textContent = g.sync.last_msg || 'Ready';
+    if (g.sync.plugins_dir) document.getElementById('pluginsDirPath').textContent = g.sync.plugins_dir;
   }
-  sBtn.textContent = s.enabled ? 'Disable STRIDE VR Watcher' : 'Enable STRIDE VR Watcher';
-  sBtn.className = s.enabled ? 'btn danger' : 'btn primary';
-  document.getElementById('strideStatePill').textContent = 'Status: ' + (s.state_text || 'Disabled');
-  document.getElementById('stridePtracePill').textContent = 'ptrace_scope: ' + (s.ptrace_scope ?? '?');
-  document.getElementById('strideLeftState').textContent = s.left_status || '—';
-  document.getElementById('strideRightState').textContent = s.right_status || '—';
 
-  const permWarn = document.getElementById('stridePermWarn');
-  if (s.enabled && (s.permission_error || (typeof s.ptrace_scope === 'number' && s.ptrace_scope > 0 && !s.attached))) {
-    permWarn.style.display = 'block';
-    permWarn.innerHTML = s.permission_error
-      ? '<strong>Permission denied reading STRIDE RAM (EPERM).</strong> Run the one-time <span class="code-inline">ptrace_scope = 0</span> command below — the watcher will connect automatically within 2 seconds.'
-      : '<strong>Note:</strong> Your kernel currently has <span class="code-inline">ptrace_scope = ' + Number(s.ptrace_scope) + '</span>. Run the one-time setup command below so the AppImage can read STRIDE VR memory.';
+  const ps = typeof g.ptrace_scope === 'number' ? g.ptrace_scope : 1;
+  const pBadge = document.getElementById('ptraceStatusBadge');
+  const pBtn = document.getElementById('ptraceSetupBtn');
+  if (ps === 0) {
+    pBadge.className = 'badge hw-ok';
+    pBadge.innerHTML = '<span class="dot ok"></span>Memory Read: Ready (ptrace=0)';
+    pBtn.style.display = 'none';
   } else {
-    permWarn.style.display = 'none';
+    pBadge.className = 'badge';
+    pBadge.innerHTML = `<span class="dot err"></span>ptrace_scope: ${ps}`;
+    pBtn.style.display = 'inline-block';
+  }
+  const pBox = document.getElementById('ptraceFeedbackBox');
+  if (g.ptrace_msg) {
+    pBox.style.display = 'block';
+    pBox.textContent = g.ptrace_msg;
+  } else {
+    pBox.style.display = 'none';
+  }
+
+  // Render dynamic plugin cards (skip re-rendering while typing in a custom dir input)
+  const activeEl = document.activeElement;
+  const isTypingPath = activeEl && activeEl.tagName === 'INPUT' && activeEl.type === 'text' && activeEl.closest('#pluginsGrid');
+  if (!isTypingPath) {
+    const grid = document.getElementById('pluginsGrid');
+    if (plugins.length === 0) {
+      grid.innerHTML = `<div class="card"><div class="subtitle">No plugins loaded yet. Click <strong>Refresh Plugins from GitHub</strong> above.</div></div>`;
+    } else {
+      grid.innerHTML = plugins.map(p =>
+        p.type === 'ue4_memory' ? renderUe4PluginCard(p, ps) : renderNativeModCard(p)
+      ).join('');
+    }
   }
 
   // OpenXR Smart Mode card
@@ -932,12 +1011,66 @@ async function refreshGamesStatus() {
   } catch (_) {}
 }
 
-async function toggleStride() {
-  const next = !(gamesState.stride && gamesState.stride.enabled);
-  const res = await fetch('/api/v1/games/stride', {
+async function refreshFromGithub() {
+  const btn = document.getElementById('refreshGithubBtn');
+  btn.disabled = true;
+  btn.textContent = 'Syncing from GitHub…';
+  try {
+    const res = await fetch('/api/v1/games/refresh', { method: 'POST', body: '{}' });
+    const data = await res.json();
+    if (data.games) renderGamesStatus(data.games);
+    if (!data.ok && data.error) {
+      document.getElementById('syncStatusText').textContent = 'Sync error: ' + data.error;
+    }
+  } catch (e) {
+    document.getElementById('syncStatusText').textContent = 'Sync failed: ' + e;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Refresh Plugins from GitHub';
+  }
+}
+
+async function grantPtracePermission() {
+  const btn = document.getElementById('ptraceSetupBtn');
+  btn.disabled = true;
+  btn.textContent = 'Waiting for password…';
+  try {
+    const res = await fetch('/api/v1/games/ptrace-setup', { method: 'POST', body: '{}' });
+    const data = await res.json();
+    if (data.games) renderGamesStatus(data.games);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Grant Memory Read Permission (One-Click)';
+  }
+}
+
+async function toggleMemPlugin(id, enabled) {
+  const res = await fetch('/api/v1/games/plugin/toggle', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ enabled: next })
+    body: JSON.stringify({ id, enabled })
+  });
+  const data = await res.json();
+  if (data.games) renderGamesStatus(data.games);
+}
+
+async function installNativeMod(id) {
+  const custom_dir = customDirInputs[id] || '';
+  const res = await fetch('/api/v1/games/plugin/install', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, custom_dir })
+  });
+  const data = await res.json();
+  if (data.games) renderGamesStatus(data.games);
+}
+
+async function uninstallNativeMod(id) {
+  const custom_dir = customDirInputs[id] || '';
+  const res = await fetch('/api/v1/games/plugin/uninstall', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, custom_dir })
   });
   const data = await res.json();
   if (data.games) renderGamesStatus(data.games);
@@ -969,10 +1102,11 @@ async function onOpenxrModeChange() {
 
 refreshGamesStatus();
 setInterval(() => {
-  if (currentTab === 'games' || (gamesState.stride && gamesState.stride.enabled)) {
+  const hasActive = (gamesState.plugins || []).some(p => p.enabled || p.install_busy);
+  if (currentTab === 'games' || hasActive) {
     refreshGamesStatus();
   }
-}, 1500);
+}, 1200);
 </script>
 </body>
 </html>

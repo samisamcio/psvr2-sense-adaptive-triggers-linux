@@ -133,14 +133,123 @@ fn route_http(
             let status = games_mgr.status_json();
             send_json(stream, 200, &status);
         }
-        ("POST", "/api/v1/games/stride") => {
-            let enabled = json::parse(body)
-                .ok()
+        ("POST", "/api/v1/games/refresh") => {
+            match games_mgr.refresh_from_github() {
+                Ok(msg) => {
+                    let status = games_mgr.status_json();
+                    send_json(
+                        stream,
+                        200,
+                        &format!(r#"{{"ok":true,"message":{},"games":{status}}}"#, escape_json_str(&msg)),
+                    );
+                }
+                Err(e) => {
+                    let status = games_mgr.status_json();
+                    send_json(
+                        stream,
+                        500,
+                        &format!(r#"{{"ok":false,"error":{},"games":{status}}}"#, escape_json_str(&e)),
+                    );
+                }
+            }
+        }
+        ("POST", "/api/v1/games/ptrace-setup") => {
+            match games_mgr.grant_ptrace_via_pkexec() {
+                Ok(msg) => {
+                    let status = games_mgr.status_json();
+                    send_json(
+                        stream,
+                        200,
+                        &format!(r#"{{"ok":true,"message":{},"games":{status}}}"#, escape_json_str(&msg)),
+                    );
+                }
+                Err(e) => {
+                    let status = games_mgr.status_json();
+                    send_json(
+                        stream,
+                        500,
+                        &format!(r#"{{"ok":false,"error":{},"games":{status}}}"#, escape_json_str(&e)),
+                    );
+                }
+            }
+        }
+        ("POST", "/api/v1/games/plugin/toggle") | ("POST", "/api/v1/games/stride") => {
+            let parsed = json::parse(body).ok();
+            let id = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("id").and_then(|s| s.as_str()))
+                .unwrap_or("stride_vr");
+            let enabled = parsed
+                .as_ref()
                 .and_then(|v| v.get_ci("enabled").and_then(|b| b.as_bool()))
                 .unwrap_or(false);
-            games_mgr.set_stride_enabled(enabled);
-            let status = games_mgr.status_json();
-            send_json(stream, 200, &format!(r#"{{"ok":true,"games":{status}}}"#));
+            match games_mgr.set_mem_plugin_enabled(id, enabled) {
+                Ok(()) => {
+                    let status = games_mgr.status_json();
+                    send_json(stream, 200, &format!(r#"{{"ok":true,"games":{status}}}"#));
+                }
+                Err(e) => {
+                    let status = games_mgr.status_json();
+                    send_json(
+                        stream,
+                        400,
+                        &format!(r#"{{"ok":false,"error":{},"games":{status}}}"#, escape_json_str(&e)),
+                    );
+                }
+            }
+        }
+        ("POST", "/api/v1/games/plugin/install") => {
+            let parsed = json::parse(body).ok();
+            let id = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("id").and_then(|s| s.as_str()))
+                .unwrap_or("");
+            let custom_dir = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("custom_dir").and_then(|s| s.as_str()))
+                .map(String::from);
+            match games_mgr.start_mod_install(id, custom_dir) {
+                Ok(()) => {
+                    let status = games_mgr.status_json();
+                    send_json(stream, 200, &format!(r#"{{"ok":true,"games":{status}}}"#));
+                }
+                Err(e) => {
+                    let status = games_mgr.status_json();
+                    send_json(
+                        stream,
+                        400,
+                        &format!(r#"{{"ok":false,"error":{},"games":{status}}}"#, escape_json_str(&e)),
+                    );
+                }
+            }
+        }
+        ("POST", "/api/v1/games/plugin/uninstall") => {
+            let parsed = json::parse(body).ok();
+            let id = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("id").and_then(|s| s.as_str()))
+                .unwrap_or("");
+            let custom_dir = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("custom_dir").and_then(|s| s.as_str()));
+            match games_mgr.uninstall_native_mod(id, custom_dir) {
+                Ok(msg) => {
+                    let status = games_mgr.status_json();
+                    send_json(
+                        stream,
+                        200,
+                        &format!(r#"{{"ok":true,"message":{},"games":{status}}}"#, escape_json_str(&msg)),
+                    );
+                }
+                Err(e) => {
+                    let status = games_mgr.status_json();
+                    send_json(
+                        stream,
+                        400,
+                        &format!(r#"{{"ok":false,"error":{},"games":{status}}}"#, escape_json_str(&e)),
+                    );
+                }
+            }
         }
         ("POST", "/api/v1/games/openxr") => {
             let parsed = json::parse(body).ok();

@@ -1,0 +1,57 @@
+{
+  "id": "stride_vr",
+  "name": "STRIDE VR",
+  "type": "ue4_memory",
+  "version": "1.0.0",
+  "author": "samisamcio",
+  "official": true,
+  "singleplayer_only": true,
+  "engine": "Unreal Engine 4.27",
+  "description": "Zero-mod read-only UE 4.27 memory watcher for STRIDE VR. Automatically detects per-hand Pistol, Shotgun, UZI/SMG, empty magazine, and parkour/empty hands.",
+  "process": "StrideClient-Win64-Shipping.exe",
+  "globals": {
+    "fname_pool_rva": "0x05155980",
+    "guobject_array_rva": "0x05191cb0",
+    "gworld_rva": "0x052d5a00"
+  },
+  "hands": {
+    "left_controller_prop": "LeftController",
+    "right_controller_prop": "RightController",
+    "weapon_prop": "PistolInHand",
+    "equipped_prop": "isEquiped",
+    "ammo_prop": "CurrentAmmo",
+    "max_ammo_prop": "MaxAmmo",
+    "infinite_ammo_prop": "InfiniteAmmo",
+    "weapon_type_prop": "WeaponType"
+  },
+  "profiles": {
+    "0": {
+      "label": "Pistol",
+      "mode": "weapon",
+      "start_position": 2,
+      "end_position": 4,
+      "strength": 3
+    },
+    "1": {
+      "label": "UZI / SMG",
+      "mode": "vibration",
+      "position": 2,
+      "amplitude": 7,
+      "frequency": 35
+    },
+    "2": {
+      "label": "Shotgun",
+      "mode": "weapon",
+      "start_position": 2,
+      "end_position": 8,
+      "strength": 8
+    }
+  },
+  "default_profile": {
+    "label": "Pistol",
+    "mode": "weapon",
+    "start_position": 2,
+    "end_position": 4,
+    "strength": 3
+  }
+}

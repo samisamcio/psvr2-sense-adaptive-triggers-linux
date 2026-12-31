@@ -1,0 +1,516 @@
+//! Generic JSON-driven UE4 Memory Watcher plugin parser, evaluator, and PE AOB RVA scanner.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use psvr2_core::TriggerEffect;
+use psvr2_core::json::{self, JsonValue};
+
+use crate::ue4::{Ue4Globals, Ue4Reader};
+
+#[derive(Debug, Clone)]
+pub struct WeaponProfileEntry {
+    pub label: String,
+    pub effect: TriggerEffect,
+}
+
+#[derive(Debug, Clone)]
+pub struct Ue4HandMapping {
+    pub left_controller_prop: String,
+    pub right_controller_prop: String,
+    pub weapon_prop: String,
+    pub equipped_prop: Option<String>,
+    pub ammo_prop: Option<String>,
+    pub max_ammo_prop: Option<String>,
+    pub infinite_ammo_prop: Option<String>,
+    pub weapon_type_prop: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Ue4MemoryPlugin {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub official: bool,
+    pub singleplayer_only: bool,
+    pub engine: String,
+    pub description: String,
+    pub process: String,
+    pub globals: Ue4Globals,
+    pub hands: Ue4HandMapping,
+    pub profiles: BTreeMap<String, WeaponProfileEntry>,
+    pub default_profile: WeaponProfileEntry,
+}
+
+#[derive(Debug, Clone)]
+pub struct NativeModPlugin {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub author: String,
+    pub official: bool,
+    pub engine: String,
+    pub description: String,
+    pub steam_folder: String,
+    pub exe_check: String,
+    pub mod_loader: String,
+    pub mod_dll_name: String,
+    pub mod_dll_url: String,
+    pub melonloader_url: Option<String>,
+    pub dotnet6_url: Option<String>,
+    pub steam_launch_options: String,
+    pub config_hint: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum GamePlugin {
+    Ue4Memory(Ue4MemoryPlugin),
+    NativeMod(NativeModPlugin),
+}
+
+impl GamePlugin {
+    pub fn id(&self) -> &str {
+        match self {
+            GamePlugin::Ue4Memory(p) => &p.id,
+            GamePlugin::NativeMod(p) => &p.id,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            GamePlugin::Ue4Memory(p) => &p.name,
+            GamePlugin::NativeMod(p) => &p.name,
+        }
+    }
+
+    pub fn from_json_str(raw: &str) -> Result<Self, String> {
+        let root = json::parse(raw).map_err(|e| format!("JSON parse error: {e}"))?;
+        let ptype = root
+            .get_ci("type")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "missing 'type' field".to_string())?;
+
+        match ptype {
+            "ue4_memory" => Ok(GamePlugin::Ue4Memory(parse_ue4_plugin(&root)?)),
+            "native_mod" => Ok(GamePlugin::NativeMod(parse_native_mod_plugin(&root)?)),
+            other => Err(format!("unsupported plugin type '{other}'")),
+        }
+    }
+
+    pub fn from_file(path: &Path) -> Result<Self, String> {
+        let raw = fs::read_to_string(path)
+            .map_err(|e| format!("failed reading {}: {e}", path.display()))?;
+        Self::from_json_str(&raw)
+    }
+}
+
+fn req_str(obj: &JsonValue, key: &str) -> Result<String, String> {
+    obj.get_ci(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .ok_or_else(|| format!("missing string field '{key}'"))
+}
+
+fn opt_str(obj: &JsonValue, key: &str) -> Option<String> {
+    obj.get_ci(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+pub fn parse_hex_or_dec_u64(v: &JsonValue) -> Option<u64> {
+    if let Some(n) = v.as_i64() {
+        return u64::try_from(n).ok();
+    }
+    let s = v.as_str()?.trim();
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).ok()
+    } else {
+        s.parse::<u64>().ok()
+    }
+}
+
+fn parse_profile_entry(v: &JsonValue, fallback_label: &str) -> Result<WeaponProfileEntry, String> {
+    let label = opt_str(v, "label").unwrap_or_else(|| fallback_label.to_string());
+    let effect = TriggerEffect::from_json(v)?;
+    Ok(WeaponProfileEntry { label, effect })
+}
+
+fn parse_ue4_plugin(root: &JsonValue) -> Result<Ue4MemoryPlugin, String> {
+    let id = req_str(root, "id")?;
+    let name = req_str(root, "name")?;
+    let version = opt_str(root, "version").unwrap_or_else(|| "1.0.0".to_string());
+    let author = opt_str(root, "author").unwrap_or_else(|| "community".to_string());
+    let official = root
+        .get_ci("official")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let singleplayer_only = root
+        .get_ci("singleplayer_only")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let engine = opt_str(root, "engine").unwrap_or_else(|| "Unreal Engine 4".to_string());
+    let description = opt_str(root, "description").unwrap_or_default();
+    let process = req_str(root, "process")?;
+
+    let g = root
+        .get_ci("globals")
+        .ok_or_else(|| "missing 'globals' object".to_string())?;
+    let globals = Ue4Globals {
+        fname_pool_rva: g
+            .get_ci("fname_pool_rva")
+            .and_then(parse_hex_or_dec_u64)
+            .ok_or_else(|| "missing/invalid globals.fname_pool_rva".to_string())?,
+        guobject_array_rva: g
+            .get_ci("guobject_array_rva")
+            .and_then(parse_hex_or_dec_u64)
+            .ok_or_else(|| "missing/invalid globals.guobject_array_rva".to_string())?,
+        gworld_rva: g
+            .get_ci("gworld_rva")
+            .and_then(parse_hex_or_dec_u64)
+            .ok_or_else(|| "missing/invalid globals.gworld_rva".to_string())?,
+    };
+
+    let h = root
+        .get_ci("hands")
+        .ok_or_else(|| "missing 'hands' object".to_string())?;
+    let hands = Ue4HandMapping {
+        left_controller_prop: opt_str(h, "left_controller_prop").unwrap_or_default(),
+        right_controller_prop: opt_str(h, "right_controller_prop").unwrap_or_default(),
+        weapon_prop: req_str(h, "weapon_prop")?,
+        equipped_prop: opt_str(h, "equipped_prop"),
+        ammo_prop: opt_str(h, "ammo_prop"),
+        max_ammo_prop: opt_str(h, "max_ammo_prop"),
+        infinite_ammo_prop: opt_str(h, "infinite_ammo_prop"),
+        weapon_type_prop: opt_str(h, "weapon_type_prop"),
+    };
+
+    let mut profiles = BTreeMap::new();
+    if let Some(JsonValue::Object(entries)) = root.get_ci("profiles") {
+        for (k, v) in entries {
+            let entry = parse_profile_entry(v, k)?;
+            profiles.insert(k.to_ascii_lowercase(), entry);
+        }
+    }
+
+    let default_profile = match root.get_ci("default_profile") {
+        Some(v) => parse_profile_entry(v, "Weapon")?,
+        None => WeaponProfileEntry {
+            label: "Weapon".to_string(),
+            effect: TriggerEffect::Weapon {
+                start_position: 2,
+                end_position: 5,
+                strength: 5,
+            },
+        },
+    };
+
+    Ok(Ue4MemoryPlugin {
+        id,
+        name,
+        version,
+        author,
+        official,
+        singleplayer_only,
+        engine,
+        description,
+        process,
+        globals,
+        hands,
+        profiles,
+        default_profile,
+    })
+}
+
+fn parse_native_mod_plugin(root: &JsonValue) -> Result<NativeModPlugin, String> {
+    Ok(NativeModPlugin {
+        id: req_str(root, "id")?,
+        name: req_str(root, "name")?,
+        version: opt_str(root, "version").unwrap_or_else(|| "0.1.0".to_string()),
+        author: opt_str(root, "author").unwrap_or_else(|| "community".to_string()),
+        official: root
+            .get_ci("official")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        engine: opt_str(root, "engine").unwrap_or_else(|| "Unity".to_string()),
+        description: opt_str(root, "description").unwrap_or_default(),
+        steam_folder: req_str(root, "steam_folder")?,
+        exe_check: opt_str(root, "exe_check").unwrap_or_default(),
+        mod_loader: opt_str(root, "mod_loader").unwrap_or_else(|| "melonloader_il2cpp_net6".to_string()),
+        mod_dll_name: req_str(root, "mod_dll_name")?,
+        mod_dll_url: req_str(root, "mod_dll_url")?,
+        melonloader_url: opt_str(root, "melonloader_url"),
+        dotnet6_url: opt_str(root, "dotnet6_url"),
+        steam_launch_options: opt_str(root, "steam_launch_options").unwrap_or_default(),
+        config_hint: opt_str(root, "config_hint").unwrap_or_default(),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginHandEval {
+    pub effect: TriggerEffect,
+    pub label: String,
+}
+
+fn read_bool_prop(ue: &mut Ue4Reader, obj: u64, name: &str) -> Option<bool> {
+    let p = ue.find_property(obj, name).ok()??;
+    let v = ue.mem.read_u8(obj + p.offset).ok()?;
+    Some(v != 0)
+}
+
+fn read_u8_prop(ue: &mut Ue4Reader, obj: u64, name: &str) -> Option<u8> {
+    let p = ue.find_property(obj, name).ok()??;
+    ue.mem.read_u8(obj + p.offset).ok()
+}
+
+fn read_i32_prop(ue: &mut Ue4Reader, obj: u64, name: &str) -> Option<i32> {
+    let p = ue.find_property(obj, name).ok()??;
+    ue.mem.read_i32(obj + p.offset).ok()
+}
+
+/// Evaluates Left and Right hands of any UE4 game using its JSON plugin definition.
+pub fn evaluate_ue4_plugin_pawn(
+    ue: &mut Ue4Reader,
+    plugin: &Ue4MemoryPlugin,
+    pawn: u64,
+) -> (PluginHandEval, PluginHandEval) {
+    let left_ctrl = if plugin.hands.left_controller_prop.is_empty() {
+        pawn
+    } else {
+        ue.read_object_prop(pawn, &plugin.hands.left_controller_prop)
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+    };
+    let right_ctrl = if plugin.hands.right_controller_prop.is_empty() {
+        pawn
+    } else {
+        ue.read_object_prop(pawn, &plugin.hands.right_controller_prop)
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+    };
+
+    (
+        evaluate_ue4_plugin_hand(ue, plugin, left_ctrl),
+        evaluate_ue4_plugin_hand(ue, plugin, right_ctrl),
+    )
+}
+
+fn evaluate_ue4_plugin_hand(
+    ue: &mut Ue4Reader,
+    plugin: &Ue4MemoryPlugin,
+    controller: u64,
+) -> PluginHandEval {
+    if controller < 0x10000 {
+        return PluginHandEval {
+            effect: TriggerEffect::Off,
+            label: "No controller -> Off".to_string(),
+        };
+    }
+
+    let Some(gun) = ue
+        .read_object_prop(controller, &plugin.hands.weapon_prop)
+        .ok()
+        .flatten()
+    else {
+        return PluginHandEval {
+            effect: TriggerEffect::Off,
+            label: "Empty hand -> Off".to_string(),
+        };
+    };
+
+    if let Some(ref eq_prop) = plugin.hands.equipped_prop {
+        if !read_bool_prop(ue, gun, eq_prop).unwrap_or(false) {
+            return PluginHandEval {
+                effect: TriggerEffect::Off,
+                label: "Holstered / Empty hand -> Off".to_string(),
+            };
+        }
+    }
+
+    let ammo = plugin
+        .hands
+        .ammo_prop
+        .as_deref()
+        .and_then(|p| read_i32_prop(ue, gun, p));
+    let max_ammo = plugin
+        .hands
+        .max_ammo_prop
+        .as_deref()
+        .and_then(|p| read_i32_prop(ue, gun, p));
+    let infinite = plugin
+        .hands
+        .infinite_ammo_prop
+        .as_deref()
+        .and_then(|p| read_bool_prop(ue, gun, p))
+        .unwrap_or(false);
+
+    if !infinite {
+        if let Some(a) = ammo {
+            if a <= 0 {
+                let max_str = max_ammo.map(|m| format!("/{m}")).unwrap_or_default();
+                return PluginHandEval {
+                    effect: TriggerEffect::Off,
+                    label: format!("EMPTY ({a}{max_str}) -> Off"),
+                };
+            }
+        }
+    }
+
+    // Match profile either by exact WeaponType byte/int or by UClass/object name substring
+    let chosen: &WeaponProfileEntry = if let Some(ref wt_prop) = plugin.hands.weapon_type_prop {
+        let wt_key = read_u8_prop(ue, gun, wt_prop)
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        plugin
+            .profiles
+            .get(&wt_key)
+            .unwrap_or(&plugin.default_profile)
+    } else {
+        let cls = ue
+            .object_class_name(gun)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        plugin
+            .profiles
+            .iter()
+            .find(|(k, _)| cls.contains(k.as_str()))
+            .map(|(_, v)| v)
+            .unwrap_or(&plugin.default_profile)
+    };
+
+    let ammo_suffix = match (ammo, max_ammo) {
+        (Some(a), Some(m)) => format!(" ({a}/{m})"),
+        (Some(a), None) => format!(" ({a})"),
+        _ => String::new(),
+    };
+
+    PluginHandEval {
+        effect: chosen.effect.clone(),
+        label: format!("{}{} -> {}", chosen.label, ammo_suffix, chosen.effect.mode_name()),
+    }
+}
+
+// -----------------------------------------------------------------------------
+// PE64 Static AOB Scanner (helps users create new UE4 JSON plugins in 1 command!)
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct ScannedUe4Rvas {
+    pub fname_pool: Vec<u64>,
+    pub guobject_array: Vec<u64>,
+    pub gworld: Vec<u64>,
+}
+
+pub fn scan_ue4_exe_rvas(exe_path: &Path) -> io::Result<ScannedUe4Rvas> {
+    let data = fs::read(exe_path)?;
+    if data.len() < 0x100 || &data[0..2] != b"MZ" {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Not a PE binary"));
+    }
+    let pe_off = u32::from_le_bytes(data[0x3C..0x40].try_into().unwrap()) as usize;
+    if pe_off + 24 >= data.len() || &data[pe_off..pe_off + 4] != b"PE\0\0" {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid PE header"));
+    }
+    let num_sec = u16::from_le_bytes(data[pe_off + 6..pe_off + 8].try_into().unwrap()) as usize;
+    let opt_sz = u16::from_le_bytes(data[pe_off + 20..pe_off + 22].try_into().unwrap()) as usize;
+    let sec_off = pe_off + 24 + opt_sz;
+
+    let mut text_va = 0u64;
+    let mut text_raw = 0usize;
+    let mut text_rsize = 0usize;
+
+    for i in 0..num_sec {
+        let o = sec_off + i * 40;
+        if o + 40 > data.len() {
+            break;
+        }
+        let name = &data[o..o + 8];
+        if name.starts_with(b".text") {
+            text_va = u32::from_le_bytes(data[o + 12..o + 16].try_into().unwrap()) as u64;
+            text_rsize = u32::from_le_bytes(data[o + 16..o + 20].try_into().unwrap()) as usize;
+            text_raw = u32::from_le_bytes(data[o + 20..o + 24].try_into().unwrap()) as usize;
+            break;
+        }
+    }
+    if text_rsize == 0 || text_raw + text_rsize > data.len() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, ".text section not found"));
+    }
+
+    let text = &data[text_raw..text_raw + text_rsize];
+
+    let fname_pool = scan_rip_targets(
+        text,
+        text_va,
+        &[Some(0x74), Some(0x09), Some(0x48), Some(0x8D), Some(0x15), None, None, None, None, Some(0xEB), Some(0x16)],
+        5,
+        9,
+    );
+    let guobject_array = scan_rip_targets(
+        text,
+        text_va,
+        &[Some(0x48), Some(0x8B), Some(0x05), None, None, None, None, Some(0x48), Some(0x8B), Some(0x0C), Some(0xC8), Some(0x48), Some(0x8D), Some(0x04), Some(0xD1)],
+        3,
+        7,
+    );
+    let gworld = scan_rip_targets(
+        text,
+        text_va,
+        &[Some(0x48), Some(0x8B), Some(0x1D), None, None, None, None, Some(0x48), Some(0x85), Some(0xDB), Some(0x74), None, Some(0x41), Some(0xB0), Some(0x01)],
+        3,
+        7,
+    );
+
+    Ok(ScannedUe4Rvas {
+        fname_pool,
+        guobject_array,
+        gworld,
+    })
+}
+
+fn scan_rip_targets(
+    text: &[u8],
+    text_va: u64,
+    pat: &[Option<u8>],
+    rip_off: usize,
+    instr_len: usize,
+) -> Vec<u64> {
+    let mut targets = Vec::new();
+    if text.len() < pat.len() {
+        return targets;
+    }
+    let first = pat[0];
+    for i in 0..=(text.len() - pat.len()) {
+        if let Some(b0) = first {
+            if text[i] != b0 {
+                continue;
+            }
+        }
+        let mut ok = true;
+        for (j, want) in pat.iter().enumerate() {
+            if let Some(b) = want {
+                if text[i + j] != *b {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            let disp = i32::from_le_bytes(text[i + rip_off..i + rip_off + 4].try_into().unwrap()) as i64;
+            let rva = (text_va as i64) + (i as i64) + (instr_len as i64) + disp;
+            if rva > 0 && !targets.contains(&(rva as u64)) {
+                targets.push(rva as u64);
+                if targets.len() >= 5 {
+                    break;
+                }
+            }
+        }
+    }
+    targets
+}
