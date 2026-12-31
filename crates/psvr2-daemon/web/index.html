@@ -343,16 +343,17 @@
       <!-- Quick "+ Add Weapon Profile" helper for UE4 plugins -->
       <div id="editWeaponHelper" class="info-box" style="display:grid; gap:10px;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-          <strong>Quick Add / Update Weapon Profile</strong>
+          <strong>Add / Record New Weapon (Just like the Wizard!)</strong>
           <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
             <span id="editLiveClassPill" class="meta-pill">Live held class: —</span>
-            <button class="btn small" onclick="useLiveWeaponClass()">Use Live Class</button>
+            <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer; font-size:12px;">
+              <input type="checkbox" id="editDelay5s" checked /> 5s timer
+            </label>
           </div>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-          <input type="text" id="editWeaponKey" placeholder="Match key (e.g. shotgun, smg, ak, or 1)" style="width:240px; padding:6px 8px;" />
-          <input type="text" id="editWeaponLabel" placeholder="Label (e.g. Shotgun)" style="width:160px; padding:6px 8px;" />
-          <select id="editWeaponPreset" style="width:220px; padding:6px 8px;">
+          <input type="text" id="editWeaponLabel" placeholder="Weapon name (e.g. Shotgun, SMG)" style="width:200px; padding:6px 8px;" />
+          <select id="editWeaponPreset" style="width:230px; padding:6px 8px;">
             <option value="shotgun">Shotgun (Heavy break 2..8, str 8)</option>
             <option value="smg">SMG / UZI (Vibration 35 Hz, amp 7)</option>
             <option value="rifle">Rifle (Medium break 2..6, str 6)</option>
@@ -360,9 +361,16 @@
             <option value="bow">Bow (Draw 1..7 + snap 7)</option>
             <option value="off">Off (Neutral — ignore this item)</option>
           </select>
-          <button class="btn primary small" onclick="addWeaponProfileToEditor()">+ Add / Update Weapon</button>
+          <button id="editRecordBtn" class="btn primary small" onclick="recordWeaponInEditor()">Record Weapon in Hand (5s Timer)</button>
+          <span id="editCountdownPill" class="meta-pill" style="display:none; color:#fde68a; font-weight:700;"></span>
         </div>
-        <div class="subtitle">Tip: Pick up any new gun in VR while the plugin is enabled — its exact class name shows up in <strong>Live held class</strong> above. Click <strong>Use Live Class</strong>, choose a preset, and click <strong>Save Changes</strong> (hot-reloads immediately without restarting the game!).</div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <span class="subtitle">Or add manually by key:</span>
+          <input type="text" id="editWeaponKey" placeholder="Match key (e.g. mp5, spas12, or 1)" style="width:220px; padding:5px 8px;" />
+          <button class="btn small" onclick="useLiveWeaponClass()">Use Live Class</button>
+          <button class="btn small" onclick="addWeaponProfileToEditor()">+ Add Manually</button>
+        </div>
+        <div class="subtitle">How to record a new gun: type a name (e.g. <strong>SMG</strong>), pick a preset, click <strong>Record Weapon in Hand (5s Timer)</strong>, and hold the gun in VR before the high beep — it captures the exact UE4 weapon class, adds it to JSON, and <strong>hot-reloads immediately</strong>!</div>
       </div>
 
       <textarea id="editPluginJson" rows="16" style="font-family:var(--mono); font-size:12px;"></textarea>
@@ -1287,12 +1295,18 @@ function addWeaponProfileToEditor() {
     alert('Enter a match key (e.g. shotgun, smg, ak, or click Use Live Class).');
     return;
   }
+  insertWeaponProfileIntoTextarea(ta, key, label, preset);
+  document.getElementById('editWeaponKey').value = '';
+  document.getElementById('editWeaponLabel').value = '';
+}
+
+function insertWeaponProfileIntoTextarea(ta, key, label, preset) {
   let obj;
   try {
     obj = JSON.parse(ta.value);
   } catch (e) {
     alert('Current JSON has a syntax error: ' + e);
-    return;
+    return false;
   }
   if (!obj.profiles || typeof obj.profiles !== 'object') obj.profiles = {};
 
@@ -1306,8 +1320,64 @@ function addWeaponProfileToEditor() {
   };
   obj.profiles[key] = presets[preset] || presets.pistol;
   ta.value = JSON.stringify(obj, null, 2) + '\n';
-  document.getElementById('editWeaponKey').value = '';
-  document.getElementById('editWeaponLabel').value = '';
+  return true;
+}
+
+async function recordWeaponInEditor() {
+  if (!editingPluginId) return;
+  const labelInput = document.getElementById('editWeaponLabel');
+  const preset = document.getElementById('editWeaponPreset').value;
+  const label = labelInput.value.trim() || preset.toUpperCase();
+  const useDelay = document.getElementById('editDelay5s').checked;
+  const btn = document.getElementById('editRecordBtn');
+  const cdPill = document.getElementById('editCountdownPill');
+  const msg = document.getElementById('editPluginMsg');
+
+  btn.disabled = true;
+  msg.style.display = 'none';
+
+  try {
+    if (useDelay) {
+      cdPill.style.display = 'inline-block';
+      for (let s = 5; s >= 1; s--) {
+        cdPill.textContent = `Hold "${label}" in VR hand NOW — capturing in ${s}s…`;
+        playBeep(520, 70);
+        await new Promise(r => setTimeout(r, 1000));
+      }
+      cdPill.textContent = 'Capturing weapon class…';
+    }
+
+    const res = await fetch('/api/v1/games/plugin/capture-weapon', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: editingPluginId })
+    });
+    const data = await res.json();
+    if (!data.ok) {
+      playBeep(240, 250);
+      msg.style.display = 'block';
+      msg.className = 'error-box';
+      msg.textContent = 'Capture failed: ' + (data.error || 'no weapon detected');
+      return;
+    }
+
+    playBeep(980, 180);
+    const ta = document.getElementById('editPluginJson');
+    if (insertWeaponProfileIntoTextarea(ta, data.match_key, label, preset)) {
+      await saveEditedPlugin();
+      msg.style.display = 'block';
+      msg.className = 'info-box';
+      msg.innerHTML = `<strong>Recorded &amp; hot-reloaded!</strong> Detected <span class="code-inline">${escapeHtml(data.class_name)}</span> (key: <span class="code-inline">${escapeHtml(data.match_key)}</span>, ${escapeHtml(data.hand)} hand) → <strong>${escapeHtml(label)} (${escapeHtml(preset)})</strong>. Test the trigger in VR right now!`;
+      labelInput.value = '';
+    }
+  } catch (e) {
+    msg.style.display = 'block';
+    msg.className = 'error-box';
+    msg.textContent = 'Capture error: ' + e;
+  } finally {
+    btn.disabled = false;
+    cdPill.style.display = 'none';
+  }
 }
 
 async function saveEditedPlugin() {

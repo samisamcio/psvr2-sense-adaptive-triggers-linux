@@ -320,6 +320,37 @@ fn route_http(
                 }
             }
         }
+        ("POST", "/api/v1/games/plugin/capture-weapon") => {
+            let parsed = json::parse(body).ok();
+            let id = parsed
+                .as_ref()
+                .and_then(|v| v.get_ci("id").and_then(|s| s.as_str()))
+                .unwrap_or("");
+            match games_mgr.capture_plugin_weapon(id) {
+                Ok(cap) => {
+                    let wt_j = cap
+                        .weapon_type
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "null".to_string());
+                    send_json(
+                        stream,
+                        200,
+                        &format!(
+                            r#"{{"ok":true,"hand":{},"match_key":{},"class_name":{},"object_name":{},"weapon_type":{wt_j}}}"#,
+                            escape_json_str(&cap.hand),
+                            escape_json_str(&cap.match_key),
+                            escape_json_str(&cap.class_name),
+                            escape_json_str(&cap.object_name),
+                        ),
+                    );
+                }
+                Err(e) => send_json(
+                    stream,
+                    400,
+                    &format!(r#"{{"ok":false,"error":{}}}"#, escape_json_str(&e)),
+                ),
+            }
+        }
         ("POST", "/api/v1/games/plugin/raw") => {
             let parsed = json::parse(body).ok();
             let id = parsed

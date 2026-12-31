@@ -529,18 +529,43 @@ pub fn analyze_snapshots(
             }
         }
     } else {
-        // Fallback: class-name matching
-        profiles.push((
-            primary_label.to_ascii_lowercase(),
-            primary_label.to_string(),
-            primary_preset.to_string(),
+        // Class-name matching: extract the REAL UE4 UClass name of the held weapon from each snapshot!
+        let lookup_cls_key = |snap: &Ue4Snapshot, fallback: &str| -> (String, String) {
+            for ctrl in [right_ctrl.as_str(), left_ctrl.as_str()] {
+                if ctrl.is_empty() {
+                    continue;
+                }
+                if let Some(e) = snap.entries.values().find(|e| {
+                    e.ctrl_prop.eq_ignore_ascii_case(ctrl)
+                        && e.weapon_prop.is_empty()
+                        && e.field_prop.eq_ignore_ascii_case(&weapon_prop)
+                }) {
+                    if let SnapVal::Obj { ptr, class_name, .. } = &e.val {
+                        if *ptr >= 0x10000 && !class_name.is_empty() {
+                            let key = crate::plugin::clean_class_match_key(class_name);
+                            return (key, class_name.clone());
+                        }
+                    }
+                }
+            }
+            (fallback.to_ascii_lowercase(), fallback.to_string())
+        };
+
+        let (k0, cls0) = lookup_cls_key(armed, primary_label);
+        logs.push(format!(
+            "==> Primary weapon class '{cls0}' -> profile key '{k0}' ({primary_label})"
         ));
+        profiles.push((k0, primary_label.to_string(), primary_preset.to_string()));
+
         for ex in extras {
-            profiles.push((
-                ex.label.to_ascii_lowercase(),
-                ex.label.clone(),
-                ex.preset.clone(),
+            let (kx, clsx) = lookup_cls_key(&ex.snapshot, &ex.label);
+            logs.push(format!(
+                "==> Variant weapon class '{clsx}' -> profile key '{kx}' ({})",
+                ex.label
             ));
+            if !profiles.iter().any(|(ek, _, _)| ek == &kx) {
+                profiles.push((kx, ex.label.clone(), ex.preset.clone()));
+            }
         }
     }
 

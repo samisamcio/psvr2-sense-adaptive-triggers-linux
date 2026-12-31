@@ -330,7 +330,9 @@ fn evaluate_ue4_plugin_hand(
     };
 
     let obj_cls = ue.object_class_name(gun).unwrap_or_default();
+    let obj_name = ue.object_name(gun).unwrap_or_default();
     let cls_lower = obj_cls.to_ascii_lowercase();
+    let name_lower = obj_name.to_ascii_lowercase();
 
     if let Some(ref eq_prop) = plugin.hands.equipped_prop {
         if !read_bool_prop(ue, gun, eq_prop).unwrap_or(false) {
@@ -369,7 +371,7 @@ fn evaluate_ue4_plugin_hand(
         matched_explicit = plugin
             .profiles
             .iter()
-            .find(|(k, _)| cls_lower.contains(k.as_str()))
+            .find(|(k, _)| cls_lower.contains(k.as_str()) || name_lower.contains(k.as_str()))
             .map(|(_, v)| v);
     }
 
@@ -413,6 +415,96 @@ fn evaluate_ue4_plugin_hand(
             chosen.effect.mode_name()
         ),
         object_class: obj_cls,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CapturedLiveWeapon {
+    pub hand: String,
+    pub match_key: String,
+    pub class_name: String,
+    pub object_name: String,
+    pub weapon_type: Option<u8>,
+}
+
+/// Inspects the currently running UE4 game for `plugin` and captures the exact match key
+/// (`WeaponType` byte or cleaned `UClass` name) of whichever hand is currently holding a weapon.
+pub fn capture_live_weapon(plugin: &Ue4MemoryPlugin) -> Result<CapturedLiveWeapon, String> {
+    let mem = crate::proc_mem::ProcMem::attach_by_name(&plugin.process)
+        .map_err(|e| format!("Could not attach to {}: {e}", plugin.process))?;
+    let mut ue = Ue4Reader::new(mem, plugin.globals)
+        .map_err(|e| format!("UE4 init failed: {e}"))?;
+    let (_, _, pawn) = ue
+        .get_local_pawn()
+        .map_err(|e| format!("Failed reading LocalPawn: {e}"))?;
+    if pawn < 0x10000 {
+        return Err("Player Pawn is null — load into a playable map first!".to_string());
+    }
+
+    // Check Right hand first, then Left hand
+    let hands_to_check = [
+        ("right", plugin.hands.right_controller_prop.as_str()),
+        ("left", plugin.hands.left_controller_prop.as_str()),
+    ];
+
+    for (hand_label, ctrl_prop) in hands_to_check {
+        let ctrl = if ctrl_prop.is_empty() {
+            pawn
+        } else {
+            ue.read_object_prop(pawn, ctrl_prop)
+                .ok()
+                .flatten()
+                .unwrap_or(0)
+        };
+        if ctrl < 0x10000 {
+            continue;
+        }
+        let Some(gun) = ue
+            .read_object_prop(ctrl, &plugin.hands.weapon_prop)
+            .ok()
+            .flatten()
+        else {
+            continue;
+        };
+        if let Some(ref eq_prop) = plugin.hands.equipped_prop {
+            if !read_bool_prop(&mut ue, gun, eq_prop).unwrap_or(false) {
+                continue;
+            }
+        }
+        let class_name = ue.object_class_name(gun).unwrap_or_default();
+        let object_name = ue.object_name(gun).unwrap_or_default();
+        let wt = plugin
+            .hands
+            .weapon_type_prop
+            .as_deref()
+            .and_then(|p| read_u8_prop(&mut ue, gun, p));
+
+        let match_key = if let Some(v) = wt {
+            v.to_string()
+        } else {
+            clean_class_match_key(&class_name)
+        };
+
+        return Ok(CapturedLiveWeapon {
+            hand: hand_label.to_string(),
+            match_key,
+            class_name,
+            object_name,
+            weapon_type: wt,
+        });
+    }
+
+    Err("No weapon detected in Right or Left hand — hold the weapon during the 5s countdown!".to_string())
+}
+
+pub fn clean_class_match_key(class_name: &str) -> String {
+    let lower = class_name.trim().to_ascii_lowercase();
+    let stripped = lower.strip_suffix("_c").unwrap_or(&lower);
+    let stripped = stripped.strip_prefix("bp_").unwrap_or(stripped);
+    if stripped.is_empty() {
+        lower
+    } else {
+        stripped.to_string()
     }
 }
 

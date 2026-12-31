@@ -18,7 +18,10 @@ use std::time::Duration;
 
 use psvr2_core::json::{self, JsonValue, escape_json_str};
 use psvr2_core::{ControllerManager, Hand, TriggerEffect};
-use psvr2_memwatch::plugin::{GamePlugin, NativeModPlugin, Ue4MemoryPlugin, evaluate_ue4_plugin_pawn};
+use psvr2_memwatch::plugin::{
+    CapturedLiveWeapon, GamePlugin, NativeModPlugin, Ue4MemoryPlugin, capture_live_weapon,
+    evaluate_ue4_plugin_pawn,
+};
 use psvr2_memwatch::proc_mem::ProcMem;
 use psvr2_memwatch::ue4::Ue4Reader;
 
@@ -215,6 +218,22 @@ impl GamesManager {
             Some(f) => Ok(format!("Deleted plugin '{plugin_id}' ({f})")),
             None => Err(format!("Plugin file for '{plugin_id}' not found")),
         }
+    }
+
+    /// Captures the live held weapon class / WeaponType from a running UE4 game for Edit Plugin.
+    pub fn capture_plugin_weapon(&self, plugin_id: &str) -> Result<CapturedLiveWeapon, String> {
+        let plugin = {
+            let inner = self.inner.lock().unwrap();
+            inner
+                .plugins
+                .iter()
+                .find_map(|p| match p {
+                    GamePlugin::Ue4Memory(u) if u.id == plugin_id => Some(u.clone()),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("Unknown UE4 memory plugin '{plugin_id}'"))?
+        };
+        capture_live_weapon(&plugin)
     }
 
     /// Reads the raw `.json` source of a local plugin by ID for editing in the UI.
