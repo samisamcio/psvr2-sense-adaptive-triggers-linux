@@ -1,0 +1,29 @@
+{
+  "id": "stride_fates",
+  "name": "STRIDE Fates",
+  "type": "ue4_memory",
+  "version": "1.0.0",
+  "author": "samisamcio",
+  "official": true,
+  "singleplayer_only": true,
+  "engine": "Unreal Engine 4",
+  "description": "Zero-mod read-only UE4 adaptive triggers plugin for STRIDE Fates (Pistol, Shotgun, SMG/UZI, empty-mag release, non-weapons neutral).",
+  "process": "StrideStoryClient-Win64-Shipping.exe",
+  "globals": {
+    "fname_pool_rva": "0x054c3880",
+    "guobject_array_rva": "0x054ffc00",
+    "gworld_rva": "0x05644060"
+  },
+  "hands": {
+    "left_controller_prop": "LeftController",
+    "right_controller_prop": "RightController",
+    "weapon_prop": "HeldObject",
+    "ammo_prop": "CountAmmoInThisWeapon"
+  },
+  "profiles": {
+    "playerweapon_pistol": { "label": "Pistol", "mode": "weapon", "start_position": 2, "end_position": 4, "strength": 3 },
+    "playerweapon_shotgun": { "label": "Shotgun", "mode": "weapon", "start_position": 2, "end_position": 8, "strength": 8 },
+    "playerweapon_uzi": { "label": "SMG", "mode": "vibration", "position": 2, "amplitude": 7, "frequency": 35 }
+  },
+  "default_profile": { "label": "Other", "mode": "off" }
+}
