@@ -1,5 +1,7 @@
 /target/
 /dist/
+**/bin/
+**/obj/
 Cargo.lock
 *.AppImage
 *.o

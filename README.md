@@ -54,6 +54,33 @@ Drop the mod into your game as usual (e.g. `BepInEx/plugins` or `Mods`) and laun
 
 ---
 
+## Officially Supported Game Mods
+
+| Game | Status | Mod Loader | Effects | Folder |
+| :--- | :--- | :--- | :--- | :--- |
+| **SUPERHOT VR** *(Steam / Proton)* | Official | MelonLoader (IL2CPP) | Pistol break, Shotgun heavy break, Uzi/MG full-auto vibration, Crossbow tension, empty-mag release, Mindwave pulse | [`mods/SuperhotVR-PSVR2Triggers/`](mods/SuperhotVR-PSVR2Triggers/) |
+
+### How to Install the SUPERHOT VR Mod (Linux / Proton)
+
+1. **Install MelonLoader:** Download `MelonLoader.x64.zip` from [LavaGang/MelonLoader Releases](https://github.com/LavaGang/MelonLoader/releases) and extract it into your SUPERHOT VR folder (`~/.local/share/Steam/steamapps/common/SUPERHOT VR/`).
+2. **Add portable .NET 6 Runtime (Proton requirement):** Download Microsoft's Windows x64 `dotnet-runtime-6.0.36-win-x64.zip` from [dotnet.microsoft.com](https://dotnet.microsoft.com/en-us/download/dotnet/6.0) and extract it into:
+   ```text
+   ~/.local/share/Steam/steamapps/common/SUPERHOT VR/MelonLoader/Dependencies/dotnet/
+   ```
+3. **Set Steam Launch Options:** In Steam → **SUPERHOT VR → Properties → Launch Options**, enter:
+   ```text
+   WINEDLLOVERRIDES="winhttp=n,b" %command%
+   ```
+4. **Install the mod DLL:** Download `SuperhotVR_PSVR2Triggers.dll` from [**Releases**](https://github.com/samisamcio/psvr2-sense-adaptive-triggers-linux/releases) and place it inside:
+   ```text
+   ~/.local/share/Steam/steamapps/common/SUPERHOT VR/Mods/SuperhotVR_PSVR2Triggers.dll
+   ```
+5. **Play:** Start `PSVR2-Triggers-x86_64.AppImage`, launch **SUPERHOT VR** from Steam, and enjoy adaptive triggers on every firearm!
+
+See [`mods/SuperhotVR-PSVR2Triggers/README.md`](mods/SuperhotVR-PSVR2Triggers/README.md) for weapon details, configuration options (`UserData/MelonPreferences.cfg`), and instructions for building the mod from source.
+
+---
+
 ## For Modders: Integrate in 1 Minute
 
 Pick the single-file, zero-dependency SDK for your language from [`sdk/`](sdk/) (see **[docs/MODDER_GUIDE.md](docs/MODDER_GUIDE.md)** for full API docs and all 11 trigger modes):

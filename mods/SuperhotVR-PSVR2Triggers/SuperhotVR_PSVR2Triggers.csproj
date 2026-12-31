@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>SuperhotVR_PSVR2Triggers</AssemblyName>
+    <RootNamespace>SuperhotVR_PSVR2Triggers</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+
+    <!-- Override via: dotnet build -p:GameDir="/path/to/SUPERHOT VR" -->
+    <GameDir Condition="'$(GameDir)' == ''">$(HOME)/.local/share/Steam/steamapps/common/SUPERHOT VR</GameDir>
+    <MelonNetDir>$(GameDir)/MelonLoader/net6</MelonNetDir>
+    <Il2CppDir>$(GameDir)/MelonLoader/Il2CppAssemblies</Il2CppDir>
+  </PropertyGroup>
+
+  <!-- Reuse our shared single-file PSVR2 Sense UDP SDK -->
+  <ItemGroup>
+    <Compile Include="..\..\sdk\csharp\Psvr2TriggersClient.cs" Link="Psvr2TriggersClient.cs" />
+  </ItemGroup>
+
+  <!-- MelonLoader 0.6.x / 0.7.x IL2CPP (.NET 6) references generated on first game launch -->
+  <ItemGroup>
+    <Reference Include="MelonLoader">
+      <HintPath>$(MelonNetDir)/MelonLoader.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(MelonNetDir)/0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Il2CppInterop.Runtime">
+      <HintPath>$(MelonNetDir)/Il2CppInterop.Runtime.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(Il2CppDir)/Assembly-CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Il2Cppmscorlib">
+      <HintPath>$(Il2CppDir)/Il2Cppmscorlib.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(Il2CppDir)/UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>
