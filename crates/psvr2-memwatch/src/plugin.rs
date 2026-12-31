@@ -761,31 +761,55 @@ fn resolve_unity_hand_weapons(
         (lw, rw)
     };
 
-    // Optional inverse-link lookup (e.g. BONEWORKS: match Hand's held Grip against Gun._cache[].triggerGrip!)
-    if let (Some(mc_cls), Some(mc_field), Some(link_field)) = (
+    // Optional inverse-link lookup (e.g. BONEWORKS: match Hand's held Interactable against
+    // Gun._cache[].triggerGrip.interactable, or Hand* against Gun._cache[].triggerGrip.attachedHands!)
+    if let (Some(mc_cls), Some(mc_field), Some(link_expr)) = (
         plugin.unity.match_collection_class.as_deref(),
         plugin.unity.match_collection_field.as_deref(),
         plugin.unity.match_link_field.as_deref(),
     ) {
         if lw.is_some() || rw.is_some() {
+            let link_steps: Vec<String> = link_expr
+                .split('.')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect();
             let mut matched_l = None;
             let mut matched_r = None;
             if let Ok(Some(gci)) = ur.find_class(&plugin.unity.assembly, mc_cls) {
                 if let Ok(Some(cache_ptr)) = ur.read_static_ptr(&gci, mc_field) {
                     if let Ok(objs) = ur.read_collection_objects(cache_ptr, 128) {
                         for obj in objs {
-                            if let Ok(Some(link_ptr)) = ur.read_field_ptr(obj, link_field) {
+                            let Ok(Some(link_ptr)) = ur.follow_chain(obj, &link_steps) else {
+                                continue;
+                            };
+                            let lcls = ur.object_class_name(link_ptr).unwrap_or_default();
+                            if lcls.starts_with("List`") {
+                                if let Ok(elems) = ur.read_list_objects(link_ptr, 8) {
+                                    if let Some(lv) = lw {
+                                        if elems.contains(&lv) {
+                                            matched_l = Some(obj);
+                                        }
+                                    }
+                                    if let Some(rv) = rw {
+                                        if elems.contains(&rv) {
+                                            matched_r = Some(obj);
+                                        }
+                                    }
+                                }
+                            } else {
                                 if lw == Some(link_ptr) {
                                     matched_l = Some(obj);
                                 }
                                 if rw == Some(link_ptr) {
                                     matched_r = Some(obj);
                                 }
-                                if (lw.is_none() || matched_l.is_some())
-                                    && (rw.is_none() || matched_r.is_some())
-                                {
-                                    break;
-                                }
+                            }
+                            if (lw.is_none() || matched_l.is_some())
+                                && (rw.is_none() || matched_r.is_some())
+                            {
+                                break;
                             }
                         }
                     }
